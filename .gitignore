@@ -1,0 +1,26 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Local Virtual Environments & Dependency Folders
+.deps/
+.runtime-deps/
+.venv/
+venv/
+env/
+
+# Caches
+.mypy_cache/
+.pytest_cache/
+.cache/
+
+# Databases
+*.db
+*.sqlite
+
+# Application logs
+*.log
+
+# Sensitive environment configuration
+.env

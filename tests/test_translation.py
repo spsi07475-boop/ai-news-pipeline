@@ -1,0 +1,118 @@
+import pytest
+from unittest.mock import patch, MagicMock
+import httpx
+
+from app.services.translator import chunk_text, translate_to_english, TranslationError
+from app.services.pipeline import _process_article
+from app.models import NewsArticle, ArticleStatus
+
+
+from tests.test_pipeline import db
+
+
+def test_chunk_text_empty():
+    assert chunk_text("") == []
+    assert chunk_text(None) == []
+
+
+def test_chunk_text_small():
+    text = "Short text under 1000 characters."
+    chunks = chunk_text(text)
+    assert len(chunks) == 1
+    assert chunks[0] == text
+
+
+def test_chunk_text_large_and_boundaries():
+    # Construct a string where we have spaces around index 1200
+    words = ["word" for _ in range(300)]  # 1200 chars
+    text = " ".join(words) + " " + "rest of the text"
+    assert len(text) > 1500
+    
+    chunks = chunk_text(text)
+    assert len(chunks) >= 2
+    for chunk in chunks:
+        assert len(chunk) <= 1500
+        # Ensure chunks don't cut words arbitrarily if boundaries are available
+        assert chunk[-1] in (" ", ".", "!", "?", "।", ";") or len(chunk) < 1500
+
+
+def test_chunk_text_very_large_10k():
+    # 12,000 characters article
+    kannada_sentence = "ಕನ್ನಡ ಸುದ್ದಿ ಲೇಖನ ಮತ್ತು ಮಾಹಿತಿ ತಂತ್ರಜ್ಞಾನದ ಪ್ರಗತಿ. "  # ~50 chars
+    text = kannada_sentence * 240
+    assert len(text) > 10000
+    
+    chunks = chunk_text(text)
+    assert len(chunks) >= 8
+    for idx, chunk in enumerate(chunks):
+        if idx == len(chunks) - 1:
+            assert len(chunk) <= 1500
+        else:
+            assert 1000 <= len(chunk) <= 1500
+
+
+@patch("httpx.post")
+def test_translate_google_free_post_and_retry(mock_post):
+    # Mock successful response on 3rd attempt
+    resp_mock_fail = MagicMock()
+    resp_mock_fail.raise_for_status.side_effect = httpx.HTTPStatusError("Bad Request", request=MagicMock(), response=MagicMock())
+    
+    resp_mock_ok = MagicMock()
+    resp_mock_ok.json.return_value = [[["Translated Chunk text", "original text", None, None, 3]]]
+    
+    # 2 failures, then 1 success
+    mock_post.side_effect = [resp_mock_fail, resp_mock_fail, resp_mock_ok]
+    
+    with patch("time.sleep", return_value=None):
+        text = "ಕನ್ನಡ ಲೇಖನ"
+        translated, provider = translate_to_english(text, source_lang="kn")
+        
+        assert translated == "Translated Chunk text"
+        assert provider == "google_free"
+        assert mock_post.call_count == 3
+        
+        # Verify it used POST and correct parameters/data
+        called_args, called_kwargs = mock_post.call_args
+        assert called_args[0] == "https://translate.googleapis.com/translate_a/single"
+        assert called_kwargs["params"]["sl"] == "kn"
+        assert called_kwargs["data"]["q"] == text
+
+
+@patch("httpx.post")
+def test_translate_fails_after_3_attempts(mock_post):
+    resp_mock_fail = MagicMock()
+    resp_mock_fail.raise_for_status.side_effect = httpx.HTTPStatusError("Bad Request", request=MagicMock(), response=MagicMock())
+    mock_post.return_value = resp_mock_fail
+    
+    with patch("time.sleep", return_value=None):
+        with pytest.raises(TranslationError):
+            translate_to_english("ಕನ್ನಡ ಲೇಖನ", source_lang="kn")
+
+
+@patch("app.services.pipeline.translate_article")
+def test_pipeline_handles_translation_failure_gracefully(mock_translate_article, db):
+    from app.models import NewsSource
+    # Setup test source
+    source = NewsSource(name="Test Source", domain="testtrans.com", feed_url="http://testtrans.com")
+    db.add(source)
+    db.flush()
+
+    mock_translate_article.side_effect = TranslationError("API Error")
+
+    raw_article = {
+        "source_id": source.id,
+        "original_url": "https://testtrans.com/failed-translation",
+        "raw_title": "ಕನ್ನಡ ಲೇಖನ ಶೀರ್ಷಿಕೆ",
+        "raw_content": "ಕನ್ನಡ ಲೇಖನ ವಿಷಯ ಅತ್ಯಂತ ದೊಡ್ಡದಾಗಿದೆ...",
+        "raw_language": "kn"
+    }
+
+    stats = {}
+    _process_article(db, raw_article, stats)
+
+    # Verify article is saved but status is FAILED
+    saved_article = db.query(NewsArticle).filter_by(original_url="https://testtrans.com/failed-translation").first()
+    assert saved_article is not None
+    assert saved_article.status == ArticleStatus.FAILED
+    assert "Translation failed" in saved_article.error_message
+    assert stats.get("failed") == 1
