@@ -180,6 +180,42 @@ class TestCategorizer:
         res = categorize_article({"title_en": "aaa bbb ccc", "summary": "zzz qqq mmm"})
         assert res["category"] == "General"
 
+    @pytest.mark.parametrize(
+        ("headline", "expected_category"),
+        [
+            ("Five new Supreme Court judges sworn in", "Politics"),
+            ("Microsoft tells engineers to stop using Anthropic's Claude", "Technology"),
+            ("Ebola outbreak: India sends aid to Africa CDC", "Health"),
+            ("Rajat Patidar's first words after RCB title win", "Sports"),
+            ("Shahid Kapoor-Kriti Sanon chemistry wins hearts", "Entertainment"),
+            ("NSUI moves Delhi HC over CBSE marking system", "Education"),
+        ],
+    )
+    def test_requested_headline_categories(self, headline, expected_category):
+        from app.services.categorizer import categorize_article
+
+        res = categorize_article({"title_en": headline, "summary": ""})
+
+        assert res["category"] == expected_category
+
+    @pytest.mark.parametrize(
+        ("headline", "expected_category"),
+        [
+            ("West Bengal BJP shuts doors on TMC rebels", "Politics"),
+            ("Youth Congress to intensify nationwide protests", "Politics"),
+            ("Google plans to release Wolbachia-infected mosquitoes", "Health"),
+            ("Monsoon likely to set in over Kerala", "World"),
+        ],
+    )
+    def test_regression_headlines_do_not_default_to_technology(
+        self, headline, expected_category
+    ):
+        from app.services.categorizer import categorize_article
+
+        res = categorize_article({"title_en": headline, "summary": ""})
+
+        assert res["category"] == expected_category
+
 
 class TestSummarizer:
     def test_quality_score(self):
