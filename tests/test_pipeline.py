@@ -7,6 +7,9 @@ Run with:
     pytest tests/ -v
 """
 
+import logging
+from datetime import datetime, timedelta, timezone
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -205,6 +208,10 @@ class TestCategorizer:
             ("Youth Congress to intensify nationwide protests", "Politics"),
             ("Google plans to release Wolbachia-infected mosquitoes", "Health"),
             ("Monsoon likely to set in over Kerala", "World"),
+            (
+                "Kelce caught in fresh Blake Lively-Taylor Swift drama rumors",
+                "Entertainment",
+            ),
         ],
     )
     def test_regression_headlines_do_not_default_to_technology(
@@ -268,3 +275,94 @@ class TestPublisher:
         assert queue_item.status == ReviewStatus.APPROVED
 
         db.rollback()
+
+
+class TestProductionMaintenance:
+    def test_duplicate_prevention_uses_source_title_when_url_missing(self, db):
+        from app.models import ArticleStatus, NewsArticle, NewsSource
+        from app.services.dedup import article_already_seen, article_dedup_key
+
+        source = NewsSource(name="Dedup", domain="dedup.test", feed_url="http://dedup.test/rss")
+        other_source = NewsSource(name="Other Dedup", domain="other-dedup.test", feed_url="http://other.test/rss")
+        db.add_all([source, other_source])
+        db.flush()
+
+        raw = {"source_id": source.id, "original_url": "", "raw_title": "Same title"}
+        key = article_dedup_key(raw)
+        db.add(
+            NewsArticle(
+                source_id=source.id,
+                url_hash=key,
+                dedup_key=key,
+                original_url="",
+                raw_title="Same title",
+                status=ArticleStatus.DRAFT,
+            )
+        )
+        db.commit()
+
+        assert article_already_seen(db, raw) is True
+        assert article_already_seen(
+            db,
+            {"source_id": other_source.id, "original_url": "", "raw_title": "Same title"},
+        ) is False
+
+    def test_cleanup_job_deletes_old_records(self, db):
+        from app.models import ArticleStatus, NewsArticle, NewsSource, PipelineRun, ReviewQueue
+        from app.services.maintenance import cleanup_old_records
+
+        old = datetime.now(timezone.utc) - timedelta(days=200)
+        source = NewsSource(name="Cleanup", domain="cleanup.test", feed_url="http://cleanup.test/rss")
+        db.add(source)
+        db.flush()
+        article = NewsArticle(
+            source_id=source.id,
+            url_hash="c" * 64,
+            dedup_key="c" * 64,
+            original_url="https://cleanup.test/old",
+            raw_title="Old draft",
+            status=ArticleStatus.DRAFT,
+            created_at=old,
+        )
+        db.add(article)
+        db.flush()
+        db.add(ReviewQueue(article_id=article.id, created_at=old))
+        db.add(PipelineRun(status="success", started_at=old))
+        article_id = article.id
+        db.commit()
+
+        stats = cleanup_old_records(db)
+
+        assert stats["pipeline_runs_deleted"] >= 1
+        assert stats["review_queue_deleted"] >= 1
+        assert stats["unpublished_articles_deleted"] >= 1
+        assert db.get(NewsArticle, article_id) is None
+
+    def test_database_health_endpoint(self, client):
+        response = client.get("/api/v1/admin/database/health")
+
+        assert response.status_code == 200
+        body = response.json()
+        assert body["database_status"] in ("ok", "degraded")
+        assert "article_count" in body
+        assert "queue_count" in body
+        assert "last_pipeline_run" in body
+        assert "database_size_estimate_bytes" in body
+
+    def test_source_failure_tracking_logs_degraded_threshold(self, db, caplog):
+        from app.models import NewsSource
+        from app.services.monitoring import MAX_CONSECUTIVE_FAILURES, record_source_failure
+
+        source = NewsSource(
+            name="Warning Source",
+            domain="warning-source.test",
+            feed_url="http://warning-source.test/rss",
+        )
+        db.add(source)
+        db.flush()
+
+        caplog.set_level(logging.WARNING)
+        for _ in range(MAX_CONSECUTIVE_FAILURES):
+            record_source_failure(db, source, "RSS timeout")
+
+        assert "SOURCE DEGRADED" in caplog.text

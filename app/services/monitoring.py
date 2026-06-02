@@ -91,6 +91,16 @@ def record_source_failure(
         source.retry_count,
         reason,
     )
+    if source.consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
+        logger.warning(
+            "[SOURCE DEGRADED] %s (%s) reached %d consecutive RSS failures. "
+            "Current health_status=%s reason=%r",
+            source.name,
+            source.domain,
+            source.consecutive_failures,
+            source.health_status,
+            source.last_failure_reason,
+        )
 
 
 def auto_disable_if_needed(

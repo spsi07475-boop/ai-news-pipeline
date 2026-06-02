@@ -60,3 +60,41 @@ The APScheduler will run the ingestion pipeline automatically every 15 minutes.
 - `POST /queue/bulk-approve` - Bulk approve an array of article IDs.
 - `POST /trigger` - Synchronously trigger the data collection pipeline.
 - `GET /stats` - View fetched/failed/approved counts per news source.
+
+## Production Maintenance
+
+### Backup procedure
+
+Create a SQL dump from the configured `DATABASE_URL`:
+
+```bash
+python scripts/backup_database.py --output backups/news_backup.sql
+```
+
+On Render PostgreSQL, ensure `pg_dump` is available in the runtime or run the same command from a machine with PostgreSQL client tools installed and the production `DATABASE_URL` exported.
+
+### Restore procedure
+
+For PostgreSQL, restore into an empty database with:
+
+```bash
+psql "$DATABASE_URL" < backups/news_backup.sql
+```
+
+For local SQLite backups created by the script, restore with:
+
+```bash
+sqlite3 news.db < backups/news_backup.sql
+```
+
+### Database cleanup
+
+APScheduler runs a daily `database_cleanup` job. It deletes pipeline runs older than 90 days, review queue entries older than 180 days, and unpublished articles older than 180 days. Cleanup statistics are written to logs and `scheduler_logs`.
+
+### Monitoring
+
+Use `GET /api/v1/admin/database/health` to check database status, article count, queue count, last pipeline run, and database size estimate. RSS failures are tracked per source; sources with consecutive failures are reported as degraded, and a warning is logged when a source reaches five consecutive failures.
+
+### Performance protection
+
+Public and admin list endpoints use paginated defaults and cap page sizes to avoid accidental large table scans. Production indexes are created on article status/category/published timestamps, created timestamps, review queue article IDs, source names, and pipeline run timestamps.

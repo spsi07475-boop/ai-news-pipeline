@@ -28,6 +28,7 @@ from app.schemas import (
     SourceHealthSummary,
 )
 from app.services.monitoring import get_source_health_counts, get_source_health_summary
+from app.services.maintenance import get_database_health
 from app.services.scheduler import get_scheduler_status
 
 logger = logging.getLogger(__name__)
@@ -237,3 +238,9 @@ def get_scheduler_logs(
             for row in rows
         ]
     }
+
+
+@router.get("/database/health")
+def database_health(db: Session = Depends(get_db)):
+    """Return database health and high-level storage counters."""
+    return get_database_health(db)

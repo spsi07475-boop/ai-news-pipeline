@@ -1,18 +1,15 @@
 """
 app/services/categorizer.py
-Assigns a category and extracts tags from a news article.
+Assigns a deterministic category and extracts tags from a news article.
 """
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 from collections import Counter
 from dataclasses import dataclass
 from typing import Any
-
-from app.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -28,8 +25,7 @@ ALLOWED_CATEGORIES = [
     "General",
 ]
 
-RULE_CONFIDENCE_THRESHOLD = 0.35
-AI_CONFIDENCE_THRESHOLD = 0.65
+MIN_CATEGORY_SCORE = 1.0
 
 
 @dataclass(frozen=True)
@@ -40,121 +36,132 @@ class KeywordRule:
 
 _CATEGORY_KEYWORDS: dict[str, list[KeywordRule]] = {
     "Politics": [
-        KeywordRule("election"),
-        KeywordRule("minister"),
-        KeywordRule("bjp"),
-        KeywordRule("congress"),
-        KeywordRule("government"),
-        KeywordRule("parliament"),
-        KeywordRule("court"),
-        KeywordRule("supreme court", 1.8),
-        KeywordRule("chief minister", 1.8),
-        KeywordRule("president"),
-        KeywordRule("governor"),
-        KeywordRule("policy"),
-        KeywordRule("protest"),
-        KeywordRule("political party", 1.8),
-        KeywordRule("tmc"),
-        KeywordRule("hc"),
-        KeywordRule("high court", 1.6),
-        KeywordRule("ed"),
+        KeywordRule("election", 2.0),
+        KeywordRule("elections", 2.0),
+        KeywordRule("minister", 1.5),
+        KeywordRule("bjp", 3.0),
+        KeywordRule("congress", 3.0),
+        KeywordRule("government", 1.5),
+        KeywordRule("parliament", 2.0),
+        KeywordRule("court", 1.5),
+        KeywordRule("supreme court", 3.0),
+        KeywordRule("chief minister", 2.5),
+        KeywordRule("president", 1.5),
+        KeywordRule("governor", 1.5),
+        KeywordRule("policy", 1.0),
+        KeywordRule("protest", 1.5),
+        KeywordRule("protests", 1.5),
+        KeywordRule("political party", 2.5),
+        KeywordRule("tmc", 3.0),
+        KeywordRule("mamata", 3.0),
+        KeywordRule("rss", 3.0),
+        KeywordRule("hc", 2.0),
+        KeywordRule("high court", 2.5),
+        KeywordRule("ed", 2.0),
     ],
     "Technology": [
-        KeywordRule("ai"),
-        KeywordRule("software"),
-        KeywordRule("startup"),
-        KeywordRule("microsoft"),
-        KeywordRule("google"),
-        KeywordRule("openai"),
-        KeywordRule("meta"),
-        KeywordRule("anthropic"),
-        KeywordRule("cloud"),
-        KeywordRule("cybersecurity"),
-        KeywordRule("programming"),
-        KeywordRule("smartphone"),
-        KeywordRule("computer"),
-        KeywordRule("internet"),
-        KeywordRule("engineer"),
-        KeywordRule("engineers"),
+        KeywordRule("ai", 1.5),
+        KeywordRule("software", 2.0),
+        KeywordRule("startup", 1.5),
+        KeywordRule("microsoft", 2.5),
+        KeywordRule("google", 2.0),
+        KeywordRule("openai", 2.5),
+        KeywordRule("meta", 2.0),
+        KeywordRule("anthropic", 2.5),
+        KeywordRule("cloud", 1.5),
+        KeywordRule("cybersecurity", 2.0),
+        KeywordRule("programming", 2.0),
+        KeywordRule("smartphone", 2.0),
+        KeywordRule("computer", 1.5),
+        KeywordRule("internet", 1.5),
+        KeywordRule("engineer", 1.0),
+        KeywordRule("engineers", 1.0),
     ],
     "Health": [
-        KeywordRule("disease"),
-        KeywordRule("ebola"),
-        KeywordRule("hospital"),
-        KeywordRule("medicine"),
-        KeywordRule("vaccine"),
-        KeywordRule("doctor"),
-        KeywordRule("medical"),
-        KeywordRule("outbreak"),
-        KeywordRule("healthcare"),
-        KeywordRule("cdc"),
-        KeywordRule("mosquito"),
-        KeywordRule("mosquitoes"),
-        KeywordRule("wolbachia"),
+        KeywordRule("disease", 2.0),
+        KeywordRule("ebola", 3.0),
+        KeywordRule("hospital", 2.0),
+        KeywordRule("medicine", 2.0),
+        KeywordRule("vaccine", 2.0),
+        KeywordRule("doctor", 1.5),
+        KeywordRule("medical", 2.0),
+        KeywordRule("outbreak", 2.5),
+        KeywordRule("healthcare", 2.0),
+        KeywordRule("cdc", 2.5),
+        KeywordRule("mosquito", 2.0),
+        KeywordRule("mosquitoes", 2.0),
+        KeywordRule("wolbachia", 3.0),
     ],
     "Sports": [
-        KeywordRule("cricket"),
-        KeywordRule("football"),
-        KeywordRule("ipl"),
-        KeywordRule("fifa"),
-        KeywordRule("olympic"),
-        KeywordRule("olympics"),
-        KeywordRule("athlete"),
-        KeywordRule("tournament"),
-        KeywordRule("match"),
-        KeywordRule("rcb", 1.5),
-        KeywordRule("title win", 1.2),
+        KeywordRule("cricket", 2.5),
+        KeywordRule("football", 2.5),
+        KeywordRule("ipl", 2.5),
+        KeywordRule("fifa", 2.5),
+        KeywordRule("olympic", 2.5),
+        KeywordRule("olympics", 2.5),
+        KeywordRule("athlete", 2.0),
+        KeywordRule("tournament", 2.0),
+        KeywordRule("match", 1.5),
+        KeywordRule("rcb", 3.0),
+        KeywordRule("rajat patidar", 3.0),
+        KeywordRule("title win", 2.0),
     ],
     "Entertainment": [
-        KeywordRule("actor"),
-        KeywordRule("actress"),
-        KeywordRule("movie"),
-        KeywordRule("film"),
-        KeywordRule("bollywood"),
-        KeywordRule("celebrity"),
-        KeywordRule("singer"),
-        KeywordRule("music"),
-        KeywordRule("shahid kapoor", 1.5),
-        KeywordRule("kriti sanon", 1.5),
+        KeywordRule("actor", 2.0),
+        KeywordRule("actress", 2.0),
+        KeywordRule("movie", 2.0),
+        KeywordRule("film", 2.0),
+        KeywordRule("bollywood", 2.5),
+        KeywordRule("celebrity", 2.0),
+        KeywordRule("celebrities", 2.0),
+        KeywordRule("singer", 2.0),
+        KeywordRule("music", 1.5),
+        KeywordRule("drama", 1.5),
+        KeywordRule("rumors", 1.0),
+        KeywordRule("shahid kapoor", 3.0),
+        KeywordRule("kriti sanon", 3.0),
+        KeywordRule("taylor swift", 3.0),
+        KeywordRule("blake lively", 3.0),
+        KeywordRule("kelce", 2.0),
     ],
     "Business": [
-        KeywordRule("economy"),
-        KeywordRule("stock market", 1.5),
-        KeywordRule("stocks"),
-        KeywordRule("company earnings", 1.5),
-        KeywordRule("investment"),
-        KeywordRule("finance"),
-        KeywordRule("inflation"),
-        KeywordRule("startup funding", 1.5),
-        KeywordRule("revenue"),
-        KeywordRule("bank"),
+        KeywordRule("economy", 2.0),
+        KeywordRule("stock market", 2.5),
+        KeywordRule("stocks", 2.0),
+        KeywordRule("company earnings", 2.5),
+        KeywordRule("investment", 2.0),
+        KeywordRule("finance", 2.0),
+        KeywordRule("inflation", 2.0),
+        KeywordRule("startup funding", 2.5),
+        KeywordRule("revenue", 1.5),
+        KeywordRule("bank", 1.5),
     ],
     "Education": [
-        KeywordRule("school"),
-        KeywordRule("university"),
-        KeywordRule("college"),
-        KeywordRule("cbse", 1.8),
-        KeywordRule("exam"),
-        KeywordRule("recruitment"),
-        KeywordRule("student"),
-        KeywordRule("education ministry", 1.8),
-        KeywordRule("marking system", 1.2),
-        KeywordRule("nsui"),
+        KeywordRule("school", 2.0),
+        KeywordRule("university", 2.0),
+        KeywordRule("college", 2.0),
+        KeywordRule("cbse", 3.0),
+        KeywordRule("exam", 2.0),
+        KeywordRule("recruitment", 1.5),
+        KeywordRule("student", 2.0),
+        KeywordRule("education ministry", 2.5),
+        KeywordRule("marking system", 2.0),
+        KeywordRule("nsui", 2.0),
     ],
     "World": [
-        KeywordRule("international affairs", 1.8),
-        KeywordRule("foreign relations", 1.8),
-        KeywordRule("global conflicts", 1.8),
-        KeywordRule("diplomatic events", 1.8),
-        KeywordRule("international"),
-        KeywordRule("foreign"),
-        KeywordRule("global"),
-        KeywordRule("diplomatic"),
-        KeywordRule("war"),
-        KeywordRule("treaty"),
-        KeywordRule("monsoon"),
-        KeywordRule("weather"),
-        KeywordRule("kerala"),
+        KeywordRule("international affairs", 2.5),
+        KeywordRule("foreign relations", 2.5),
+        KeywordRule("global conflicts", 2.5),
+        KeywordRule("diplomatic events", 2.5),
+        KeywordRule("international", 1.5),
+        KeywordRule("foreign", 1.5),
+        KeywordRule("global", 1.5),
+        KeywordRule("diplomatic", 2.0),
+        KeywordRule("war", 2.0),
+        KeywordRule("treaty", 2.0),
+        KeywordRule("monsoon", 2.5),
+        KeywordRule("weather", 2.0),
+        KeywordRule("kerala", 1.0),
     ],
 }
 
@@ -203,98 +210,34 @@ def _extract_tags(text: str, num_tags: int = 5) -> list[str]:
     return [word for word, _count in most_common]
 
 
-def _rule_based_classification(text: str) -> tuple[str, list[str], float]:
+def _score_categories(text: str) -> tuple[dict[str, float], dict[str, list[str]]]:
     scores = {category: 0.0 for category in _CATEGORY_KEYWORDS}
-    detected: dict[str, list[str]] = {category: [] for category in _CATEGORY_KEYWORDS}
+    matched_keywords: dict[str, list[str]] = {
+        category: [] for category in _CATEGORY_KEYWORDS
+    }
 
     for category, rules in _CATEGORY_KEYWORDS.items():
         for rule in rules:
             if _keyword_pattern(rule.keyword).search(text):
                 scores[category] += rule.weight
-                detected[category].append(rule.keyword)
+                matched_keywords[category].append(rule.keyword)
 
+    return scores, matched_keywords
+
+
+def _choose_category(scores: dict[str, float]) -> str:
     best_category = max(
         scores,
         key=lambda category: (scores[category], -_CATEGORY_ORDER[category]),
     )
-    best_score = scores[best_category]
-    total_score = sum(scores.values())
-    confidence = best_score / total_score if total_score else 0.0
-
-    if best_score == 0 or confidence < RULE_CONFIDENCE_THRESHOLD:
-        return "General", [], confidence
-
-    return best_category, detected[best_category], confidence
-
-
-def _parse_ai_response(content: str) -> tuple[str, float]:
-    try:
-        payload = json.loads(content)
-    except json.JSONDecodeError:
-        return content.strip().title(), 0.0
-
-    category = str(payload.get("category", "")).strip().title()
-    try:
-        confidence = float(payload.get("confidence", 0.0))
-    except (TypeError, ValueError):
-        confidence = 0.0
-    return category, max(0.0, min(confidence, 1.0))
-
-
-def _usable_ai_key(value: str) -> bool:
-    return bool(value and not value.lower().startswith("your_"))
-
-
-def _ai_classification(text: str) -> tuple[str, float]:
-    has_openai_key = _usable_ai_key(settings.openai_api_key)
-    has_gemma_key = _usable_ai_key(settings.gemma_api_key)
-    if not has_openai_key and not has_gemma_key:
-        return "General", 0.0
-
-    try:
-        from openai import OpenAI
-    except ModuleNotFoundError:
-        logger.debug("AI categorization skipped: openai package is not installed")
-        return "General", 0.0
-
-    try:
-        if has_gemma_key and not has_openai_key:
-            client = OpenAI(api_key=settings.gemma_api_key, base_url=settings.gemma_api_base)
-            model = settings.gemma_model
-        else:
-            client = OpenAI(api_key=settings.openai_api_key)
-            model = settings.openai_model
-
-        response = client.chat.completions.create(
-            model=model,
-            temperature=0,
-            messages=[
-                {
-                    "role": "system",
-                    "content": (
-                        "Classify the news article into exactly one category from this list: "
-                        f"{', '.join(ALLOWED_CATEGORIES)}. "
-                        "Return JSON only with keys category and confidence. "
-                        "Use General when unsure."
-                    ),
-                },
-                {"role": "user", "content": text[:4000]},
-            ],
-        )
-        content = response.choices[0].message.content or ""
-    except Exception as exc:
-        logger.warning("AI categorization failed: %s", exc)
-        return "General", 0.0
-
-    category, confidence = _parse_ai_response(content)
-    if category not in ALLOWED_CATEGORIES or confidence < AI_CONFIDENCE_THRESHOLD:
-        return "General", confidence
-    return category, confidence
+    if scores[best_category] < MIN_CATEGORY_SCORE:
+        return "General"
+    return best_category
 
 
 def categorize_article(article_dict: dict[str, Any]) -> dict[str, Any]:
     """
-    Categorise an article using deterministic rules first, then a constrained AI fallback.
+    Categorise an article using strict deterministic weighted keyword rules only.
     """
     out = dict(article_dict)
 
@@ -302,15 +245,9 @@ def categorize_article(article_dict: dict[str, Any]) -> dict[str, Any]:
     summary = out.get("summary") or ""
     text = _normalize_text(f"{title} {summary}")
 
-    category, detected_keywords, confidence = _rule_based_classification(text)
-    source = "rules"
-
-    if category == "General":
-        ai_category, ai_confidence = _ai_classification(text)
-        if ai_category != "General":
-            category = ai_category
-            confidence = ai_confidence
-            source = "ai"
+    scores, matched_keywords = _score_categories(text)
+    category = _choose_category(scores)
+    category_matches = matched_keywords.get(category, []) if category != "General" else []
 
     if category not in ALLOWED_CATEGORIES:
         category = "General"
@@ -318,15 +255,13 @@ def categorize_article(article_dict: dict[str, Any]) -> dict[str, Any]:
     out["category"] = category
     out["tags"] = _extract_tags(text)
 
-    logger.info(
-        "Categorized article",
-        extra={
-            "headline": title,
-            "detected_keywords": detected_keywords,
-            "confidence_score": round(confidence, 3),
-            "final_category": category,
-            "categorization_source": source,
-        },
+    logger.debug(
+        "Deterministic categorization: headline=%r matched_keywords=%s "
+        "category_scores=%s final_category=%s",
+        title,
+        {key: value for key, value in matched_keywords.items() if value},
+        scores,
+        category,
     )
 
     return out

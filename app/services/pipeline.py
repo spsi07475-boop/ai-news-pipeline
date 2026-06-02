@@ -8,6 +8,7 @@ import logging
 from datetime import datetime, timezone
 from threading import Lock
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models import (
@@ -22,10 +23,10 @@ from app.services.categorizer import categorize_article
 from app.services.cleaner import clean_article
 from app.services.collector import collect_all_articles
 from app.services.dedup import (
+    article_already_seen,
+    article_dedup_key,
     content_already_seen,
     content_fingerprint,
-    url_already_seen,
-    url_hash,
 )
 from app.services.summarizer import process_ai_enrichment
 from app.services.seo import build_seo_metadata, detect_breaking
@@ -52,18 +53,19 @@ def _process_article(db: Session, raw_dict: dict, stats: dict) -> None:
     Mutates stats in-place.
     """
     url = raw_dict.get("original_url", "")
+    dedup_key = article_dedup_key(raw_dict)
 
     # ── Dedup (URL) ────────────────────────────────────────────────
-    u_hash = url_hash(url)
-    if url_already_seen(db, url):
+    if article_already_seen(db, raw_dict):
         stats["skipped_dedup"] = stats.get("skipped_dedup", 0) + 1
-        logger.debug("Skipped (duplicate URL): %s", url)
+        logger.debug("Skipped duplicate article: url=%s dedup_key=%s", url, dedup_key)
         return
 
     # ── Create Draft NewsArticle ───────────────────────────────────
     article = NewsArticle(
         source_id=raw_dict["source_id"],
-        url_hash=u_hash,
+        url_hash=dedup_key,
+        dedup_key=dedup_key,
         original_url=url,
         original_language=raw_dict.get("raw_language", "en"),
         raw_title=raw_dict.get("raw_title", "Untitled"),
@@ -74,7 +76,13 @@ def _process_article(db: Session, raw_dict: dict, stats: dict) -> None:
         status=ArticleStatus.DRAFT,
     )
     db.add(article)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        stats["skipped_dedup"] = stats.get("skipped_dedup", 0) + 1
+        logger.info("Skipped duplicate article after unique constraint hit: %s", url)
+        return
     stats["new_raw"] = stats.get("new_raw", 0) + 1
 
     try:

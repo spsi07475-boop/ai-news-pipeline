@@ -59,11 +59,43 @@ def url_hash(url: str) -> str:
     return hashlib.sha256(_normalize_url(url).encode("utf-8")).hexdigest()
 
 
+def source_title_hash(source_id: int | str, title: str) -> str:
+    """Return a stable fallback hash when an article URL is unavailable."""
+    normalised_title = _normalise_text_for_fp(title)
+    raw = f"{source_id}:{normalised_title}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def article_dedup_key(raw_article: dict) -> str:
+    """Use URL hash when available, otherwise source + title hash."""
+    url = (raw_article.get("original_url") or "").strip()
+    if url:
+        return url_hash(url)
+    return source_title_hash(
+        raw_article.get("source_id", ""),
+        raw_article.get("raw_title") or raw_article.get("title") or "",
+    )
+
+
 def url_already_seen(db: Session, url: str) -> bool:
     """Return True if a RawArticle with this URL's hash already exists."""
     h = url_hash(url)
     return (
         db.query(NewsArticle.id).filter(NewsArticle.url_hash == h).first() is not None
+    )
+
+
+def article_already_seen(db: Session, raw_article: dict) -> bool:
+    """Return True if an article's URL or fallback source/title key exists."""
+    key = article_dedup_key(raw_article)
+    return (
+        db.query(NewsArticle.id)
+        .filter(
+            (NewsArticle.dedup_key == key)
+            | (NewsArticle.url_hash == key)
+        )
+        .first()
+        is not None
     )
 
 

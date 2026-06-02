@@ -83,18 +83,49 @@ def init_db() -> None:
 
 
 def _ensure_lightweight_columns() -> None:
-    """Add newer nullable columns when create_all runs against an older DB."""
+    """Add newer nullable columns and indexes when create_all runs against an older DB."""
     inspector = inspect(engine)
-    if "news_articles" not in inspector.get_table_names():
+    table_names = set(inspector.get_table_names())
+    if "news_articles" not in table_names:
         return
     columns = {c["name"] for c in inspector.get_columns("news_articles")}
     statements: list[str] = []
     if "author" not in columns:
         statements.append("ALTER TABLE news_articles ADD COLUMN author VARCHAR(255)")
-    if statements:
-        with engine.begin() as conn:
-            for statement in statements:
+    if "dedup_key" not in columns:
+        statements.append("ALTER TABLE news_articles ADD COLUMN dedup_key VARCHAR(64)")
+
+    index_statements = [
+        "CREATE UNIQUE INDEX IF NOT EXISTS ix_news_articles_dedup_key ON news_articles (dedup_key)",
+        "CREATE INDEX IF NOT EXISTS ix_news_articles_created_at ON news_articles (created_at)",
+        "CREATE INDEX IF NOT EXISTS ix_news_articles_category_status_published ON news_articles (category, status, published_at)",
+        "CREATE INDEX IF NOT EXISTS ix_news_articles_status_created_at ON news_articles (status, created_at)",
+        "CREATE INDEX IF NOT EXISTS ix_news_articles_source_id ON news_articles (source_id)",
+    ]
+    if "review_queue" in table_names:
+        index_statements.extend(
+            [
+                "CREATE INDEX IF NOT EXISTS ix_review_queue_article_id ON review_queue (article_id)",
+                "CREATE INDEX IF NOT EXISTS ix_review_queue_created_at ON review_queue (created_at)",
+            ]
+        )
+    if "pipeline_runs" in table_names:
+        index_statements.append(
+            "CREATE INDEX IF NOT EXISTS ix_pipeline_runs_started_at ON pipeline_runs (started_at)"
+        )
+    if "news_sources" in table_names:
+        index_statements.append(
+            "CREATE INDEX IF NOT EXISTS ix_news_sources_name ON news_sources (name)"
+        )
+
+    with engine.begin() as conn:
+        for statement in statements:
+            conn.execute(text(statement))
+        for statement in index_statements:
+            try:
                 conn.execute(text(statement))
+            except Exception as exc:
+                logger.warning("Could not apply index statement %r: %s", statement, exc)
 
 
 def get_db() -> Generator[Session, None, None]:

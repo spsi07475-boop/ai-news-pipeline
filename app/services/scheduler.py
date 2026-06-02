@@ -12,6 +12,7 @@ from apscheduler.events import EVENT_JOB_EXECUTED, EVENT_JOB_ERROR, EVENT_JOB_MI
 from app.config import settings
 from app.database import SessionLocal
 from app.models import SchedulerLog
+from app.services.maintenance import cleanup_old_records
 from app.services.pipeline import run_pipeline
 
 logger = logging.getLogger(__name__)
@@ -116,6 +117,44 @@ def _scheduled_pipeline() -> None:
         db.close()
 
 
+def _scheduled_cleanup() -> None:
+    """Run retention cleanup from APScheduler."""
+    logger.info("Scheduled database cleanup starting...")
+    db = SessionLocal()
+    try:
+        db.add(
+            SchedulerLog(
+                job_id="database_cleanup",
+                status="started",
+                message="Scheduled cleanup started",
+            )
+        )
+        db.commit()
+        stats = cleanup_old_records(db)
+        db.add(
+            SchedulerLog(
+                job_id="database_cleanup",
+                status="success",
+                message=str(stats)[:1000],
+            )
+        )
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        db.add(
+            SchedulerLog(
+                job_id="database_cleanup",
+                status="failed",
+                message=str(exc)[:1000],
+            )
+        )
+        db.commit()
+        logger.error("Scheduled database cleanup failed: %s", exc, exc_info=True)
+        raise
+    finally:
+        db.close()
+
+
 def _scheduler_listener(event):
     db = SessionLocal()
     try:
@@ -184,6 +223,13 @@ def start_scheduler() -> None:
         trigger="interval",
         minutes=settings.collection_interval_minutes,
         id="news_pipeline",
+        replace_existing=True,
+    )
+    scheduler.add_job(
+        _scheduled_cleanup,
+        trigger="interval",
+        hours=24,
+        id="database_cleanup",
         replace_existing=True,
     )
     

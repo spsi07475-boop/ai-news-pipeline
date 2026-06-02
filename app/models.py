@@ -8,7 +8,7 @@ import json
 from datetime import datetime, timezone
 from enum import Enum
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -68,7 +68,7 @@ class NewsSource(Base):
     __tablename__ = "news_sources"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
-    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    name: Mapped[str] = mapped_column(String(200), nullable=False, index=True)
     domain: Mapped[str] = mapped_column(
         String(200), nullable=False, unique=True, index=True
     )
@@ -116,6 +116,11 @@ class NewsArticle(Base):
     """The main entity storing content and metadata."""
 
     __tablename__ = "news_articles"
+    __table_args__ = (
+        Index("ix_news_articles_created_at", "created_at"),
+        Index("ix_news_articles_category_status_published", "category", "status", "published_at"),
+        Index("ix_news_articles_status_created_at", "status", "created_at"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
 
@@ -127,6 +132,9 @@ class NewsArticle(Base):
 
     url_hash: Mapped[str] = mapped_column(
         String(64), unique=True, nullable=False, index=True
+    )
+    dedup_key: Mapped[str | None] = mapped_column(
+        String(64), unique=True, nullable=True, index=True
     )
     original_url: Mapped[str] = mapped_column(String(2048), nullable=False)
     content_fingerprint: Mapped[str | None] = mapped_column(
@@ -205,6 +213,10 @@ class ReviewQueue(Base):
     """Tracks articles awaiting admin review."""
 
     __tablename__ = "review_queue"
+    __table_args__ = (
+        Index("ix_review_queue_article_id", "article_id"),
+        Index("ix_review_queue_created_at", "created_at"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
 
@@ -240,6 +252,9 @@ class PipelineRun(Base):
     """Audit log for each triggered pipeline run."""
 
     __tablename__ = "pipeline_runs"
+    __table_args__ = (
+        Index("ix_pipeline_runs_started_at", "started_at"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     status: Mapped[str] = mapped_column(
