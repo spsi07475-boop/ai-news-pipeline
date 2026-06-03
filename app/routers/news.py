@@ -8,6 +8,7 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from google.cloud import firestore
+from datetime import datetime
 
 from app.database import get_db
 from app.models import ArticleStatus, NewsArticle, NewsSource

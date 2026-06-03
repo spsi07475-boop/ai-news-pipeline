@@ -7,7 +7,6 @@ Production startup validation for News Ingestion Pipeline.
 import logging
 import os
 from app.config import settings
-from app.database import ping_db
 
 logger = logging.getLogger(__name__)
 
@@ -32,12 +31,11 @@ def validate_startup() -> None:
 
     # 2. Database Accessibility Check
     try:
-        db_ok = ping_db()
-        if not db_ok:
-            raise RuntimeError("Database ping failed returned False.")
+        from app.database import check_firestore_connectivity
+        check_firestore_connectivity()
         logger.info("[STARTUP VALIDATION] Database connectivity: OK")
     except Exception as exc:
-        err_msg = f"Startup failed: Database is not accessible. Error: {exc}"
+        err_msg = f"Startup failed: {exc}"
         logger.critical(err_msg)
         raise RuntimeError(err_msg) from exc
 

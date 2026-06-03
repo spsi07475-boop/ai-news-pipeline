@@ -98,14 +98,44 @@ def get_firestore_client() -> firestore.Client:
     return _firestore_client
 
 
-def ping_db() -> bool:
-    """Return True if the database is reachable."""
+def check_firestore_connectivity() -> None:
+    """
+    Checks if Firestore is accessible and the API is enabled.
+    Raises specific errors for different failure modes to be caught during startup validation.
+    """
     try:
         client = get_firestore_client()
         if not client:
-             return False
-        # Ping by trying to read a single document from a dummy collection
+            raise RuntimeError("Firestore client could not be initialized (check credentials configuration).")
+        
+        # Attempt to read a single document to verify API access and permissions
         list(client.collection("health_check").limit(1).stream())
+    except Exception as exc:
+        err_str = str(exc)
+        if "has not been used in project" in err_str or "is disabled" in err_str or "does not exist for project" in err_str:
+            raise RuntimeError(
+                f"Cloud Firestore API is DISABLED for project '{settings.firebase_project_id}'.\n"
+                "ACTION REQUIRED: Go to the Firebase Console -> Select your project -> Click 'Create Database' "
+                "under 'Firestore Database' to enable the API."
+            ) from exc
+        elif "Permission denied" in err_str or "403" in err_str:
+            raise RuntimeError(
+                f"Permission denied accessing Firestore for project '{settings.firebase_project_id}'.\n"
+                "ACTION REQUIRED: Verify your FIREBASE_CLIENT_EMAIL matches the project and has Firestore access."
+            ) from exc
+        elif "project" in err_str.lower() and ("not found" in err_str.lower() or "invalid" in err_str.lower()):
+            raise RuntimeError(
+                f"Invalid or missing Firebase project: '{settings.firebase_project_id}'.\n"
+                "ACTION REQUIRED: Verify FIREBASE_PROJECT_ID exactly matches your Google Cloud project."
+            ) from exc
+        else:
+            raise RuntimeError(f"Firestore connectivity/auth failed: {err_str}") from exc
+
+
+def ping_db() -> bool:
+    """Return True if the database is reachable (used by healthcheck endpoints without crashing)."""
+    try:
+        check_firestore_connectivity()
         return True
     except Exception as exc:
         logger.error("Firestore ping failed: %s", exc)
