@@ -10,16 +10,16 @@ import sys
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.events import EVENT_JOB_EXECUTED, EVENT_JOB_ERROR, EVENT_JOB_MISSED
 from app.config import settings
-from app.database import SessionLocal
+from app.database import get_firestore_client
 from app.models import SchedulerLog
 from app.services.maintenance import cleanup_old_records
 from app.services.pipeline import run_pipeline
+from app.services.backup import backup_firestore_to_drive
 
 logger = logging.getLogger(__name__)
 _listener_registered = False
 _lock_acquired = False
 
-# Create the scheduler with job defaults for production stability
 scheduler = AsyncIOScheduler(
     job_defaults={
         "coalesce": True,
@@ -29,7 +29,6 @@ scheduler = AsyncIOScheduler(
 )
 
 
-# Cross-platform FileLock to prevent duplicate scheduler runs in multi-process/multi-worker setups
 class FileLock:
     def __init__(self, filename):
         self.filename = filename
@@ -83,7 +82,6 @@ scheduler_lock = FileLock("scheduler.lock")
 
 
 def _detect_multiple_workers() -> bool:
-    """Helper to detect if uvicorn is launched with multiple workers."""
     for i, arg in enumerate(sys.argv):
         if arg in ("--workers", "-w"):
             try:
@@ -98,99 +96,81 @@ def _detect_multiple_workers() -> bool:
     return False
 
 
-def _scheduled_pipeline() -> None:
-    """Synchronous wrapper called by APScheduler in a thread pool."""
-    logger.info("Scheduled pipeline run starting…")
-    db = SessionLocal()
+def _log_scheduler_event(job_id: str, status: str, message: str, scheduled_at=None):
     try:
-        db.add(SchedulerLog(job_id="news_pipeline", status="started", message="Scheduled run started"))
-        db.commit()
-        run_pipeline(db, triggered_by="scheduler")
-        db.add(SchedulerLog(job_id="news_pipeline", status="success", message="Scheduled run completed"))
-        db.commit()
+        db = get_firestore_client()
+        log_ref = db.collection("scheduler_logs").document()
+        sl = SchedulerLog(
+            id=log_ref.id,
+            job_id=job_id,
+            status=status,
+            message=message[:1000],
+            scheduled_at=scheduled_at
+        )
+        log_ref.set(sl.model_dump())
+    except Exception as e:
+        logger.error(f"Failed to log scheduler event: {e}")
+
+
+def _scheduled_pipeline() -> None:
+    logger.info("Scheduled pipeline run starting…")
+    _log_scheduler_event("news_pipeline", "started", "Scheduled run started")
+    try:
+        db = get_firestore_client()
+        run_pipeline(db, "scheduler")
+        _log_scheduler_event("news_pipeline", "success", "Scheduled run completed")
     except Exception as exc:
-        db.rollback()
-        db.add(SchedulerLog(job_id="news_pipeline", status="failed", message=str(exc)[:1000]))
-        db.commit()
+        _log_scheduler_event("news_pipeline", "failed", str(exc))
         raise
-    finally:
-        db.close()
 
 
 def _scheduled_cleanup() -> None:
-    """Run retention cleanup from APScheduler."""
     logger.info("Scheduled database cleanup starting...")
-    db = SessionLocal()
+    _log_scheduler_event("database_cleanup", "started", "Scheduled cleanup started")
     try:
-        db.add(
-            SchedulerLog(
-                job_id="database_cleanup",
-                status="started",
-                message="Scheduled cleanup started",
-            )
-        )
-        db.commit()
+        db = get_firestore_client()
         stats = cleanup_old_records(db)
-        db.add(
-            SchedulerLog(
-                job_id="database_cleanup",
-                status="success",
-                message=str(stats)[:1000],
-            )
-        )
-        db.commit()
+        _log_scheduler_event("database_cleanup", "success", str(stats))
     except Exception as exc:
-        db.rollback()
-        db.add(
-            SchedulerLog(
-                job_id="database_cleanup",
-                status="failed",
-                message=str(exc)[:1000],
-            )
-        )
-        db.commit()
+        _log_scheduler_event("database_cleanup", "failed", str(exc))
         logger.error("Scheduled database cleanup failed: %s", exc, exc_info=True)
         raise
-    finally:
-        db.close()
 
+def _scheduled_backup() -> None:
+    logger.info("Scheduled backup starting...")
+    _log_scheduler_event("database_backup", "started", "Scheduled backup started")
+    try:
+        backup_firestore_to_drive()
+        _log_scheduler_event("database_backup", "success", "Backup completed successfully")
+    except Exception as exc:
+        _log_scheduler_event("database_backup", "failed", str(exc))
+        logger.error("Scheduled backup failed: %s", exc, exc_info=True)
+        raise
 
 def _scheduler_listener(event):
-    db = SessionLocal()
-    try:
-        scheduled_at = getattr(event, "scheduled_run_time", None)
-        if event.exception:
-            db.add(SchedulerLog(job_id=event.job_id, status="error", message=str(event.exception)[:1000], scheduled_at=scheduled_at))
-        elif event.code == EVENT_JOB_MISSED:
-            db.add(SchedulerLog(job_id=event.job_id, status="missed", message="Scheduler missed execution time", scheduled_at=scheduled_at))
-        else:
-            db.add(SchedulerLog(job_id=event.job_id, status="executed", message="Scheduler job executed", scheduled_at=scheduled_at))
-        db.commit()
-    finally:
-        db.close()
+    scheduled_at = getattr(event, "scheduled_run_time", None)
     if event.exception:
+        _log_scheduler_event(event.job_id, "error", str(event.exception), scheduled_at)
         logger.error("Scheduler job %s failed: %s", event.job_id, event.exception)
     elif event.code == EVENT_JOB_MISSED:
+        _log_scheduler_event(event.job_id, "missed", "Scheduler missed execution time", scheduled_at)
         logger.warning("Scheduler job %s missed its execution time.", event.job_id)
     else:
+        _log_scheduler_event(event.job_id, "executed", "Scheduler job executed", scheduled_at)
         logger.info("Scheduler job %s executed successfully.", event.job_id)
 
 
 def _is_testing() -> bool:
-    """Check if the current process is running tests."""
     return "pytest" in sys.modules or "unittest" in sys.modules
 
 
 def start_scheduler() -> None:
-    """Start the APScheduler with predefined jobs."""
     global _listener_registered, _lock_acquired
     
-    # 1. Check configuration flag
     if not settings.enable_scheduler:
         logger.info("Scheduler is disabled via ENABLE_SCHEDULER settings. Skipping startup.")
         return
 
-    # 2. Check for multiple workers and log warning
     is_multi_worker = _detect_multiple_workers()
     if is_multi_worker:
         logger.warning(
@@ -198,7 +178,6 @@ def start_scheduler() -> None:
             "Using exclusive cross-platform file locks to prevent duplicate scheduler runs."
         )
 
-    # 3. Attempt to acquire exclusive scheduler run lock (skip if testing)
     if not _is_testing():
         if not scheduler_lock.acquire():
             logger.info(
@@ -232,6 +211,13 @@ def start_scheduler() -> None:
         id="database_cleanup",
         replace_existing=True,
     )
+    scheduler.add_job(
+        _scheduled_backup,
+        trigger="interval",
+        hours=24,
+        id="database_backup",
+        replace_existing=True,
+    )
     
     if not scheduler.running:
         scheduler.start()
@@ -242,7 +228,6 @@ def start_scheduler() -> None:
 
 
 def shutdown_scheduler() -> None:
-    """Safely shut down the APScheduler."""
     global _lock_acquired
     if scheduler.running:
         scheduler.shutdown(wait=False)
@@ -254,7 +239,6 @@ def shutdown_scheduler() -> None:
 
 
 def get_scheduler_status() -> dict:
-    """Returns the current detailed status of the scheduler."""
     jobs = scheduler.get_jobs()
     job_info = []
     
@@ -269,19 +253,16 @@ def get_scheduler_status() -> dict:
             "pending": job.pending
         })
         
-    # Get last run time from DB logs
     last_run = None
-    db = SessionLocal()
     try:
-        latest_log = db.query(SchedulerLog).order_by(SchedulerLog.id.desc()).first()
-        if latest_log:
-            last_run = latest_log.created_at.isoformat()
+        db = get_firestore_client()
+        docs = list(db.collection("scheduler_logs").order_by("created_at", direction=firestore.Query.DESCENDING).limit(1).stream())
+        if docs:
+            sl = SchedulerLog(**docs[0].to_dict())
+            last_run = sl.created_at.isoformat()
     except Exception:
         pass
-    finally:
-        db.close()
 
-    # Generate warnings
     warnings = []
     is_multi_worker = _detect_multiple_workers()
     if settings.enable_scheduler:

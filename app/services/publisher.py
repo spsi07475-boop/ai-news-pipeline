@@ -8,8 +8,7 @@ Generates SEO slugs and meta tags upon approval.
 import logging
 from datetime import datetime, timezone
 
-from sqlalchemy.orm import Session
-
+from google.cloud import firestore
 from app.models import ArticleStatus, NewsArticle, ReviewQueue, ReviewStatus
 from app.services.seo import build_seo_metadata
 
@@ -20,36 +19,39 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-# ─────────────────────────────────────────────────────────────────────
-#  Approve → Publish
-# ─────────────────────────────────────────────────────────────────────
-
-
 def approve_item(
-    db: Session,
+    db: firestore.Client,
     queue_item: ReviewQueue,
     is_breaking: bool | None = None,
     notes: str | None = None,
 ) -> NewsArticle:
-    if queue_item.status != ReviewStatus.PENDING:
+    if queue_item.status != ReviewStatus.PENDING.value:
         raise ValueError(f"Item {queue_item.id} is not pending.")
 
-    article = queue_item.article
+    article_doc = db.collection("news_articles").document(queue_item.article_id).get()
+    if not article_doc.exists:
+        raise ValueError(f"Article {queue_item.article_id} not found.")
+    article = NewsArticle(id=article_doc.id, **article_doc.to_dict())
 
     # ── Update ReviewQueue ─────────────────────────────────────────
-    queue_item.status = ReviewStatus.APPROVED
+    queue_item.status = ReviewStatus.APPROVED.value
     queue_item.reviewed_at = _utcnow()
     queue_item.reviewer_notes = notes
 
+    db.collection("review_queue").document(queue_item.id).update({
+        "status": queue_item.status,
+        "reviewed_at": queue_item.reviewed_at,
+        "reviewer_notes": queue_item.reviewer_notes
+    })
+
     # ── Update Article to Published ────────────────────────────────
-    article.status = ArticleStatus.PUBLISHED
+    article.status = ArticleStatus.PUBLISHED.value
     article.published_at = _utcnow()
     if is_breaking is not None:
         article.is_breaking = is_breaking
     elif article.is_breaking is None:
         article.is_breaking = False
 
-    # ── SEO Generation ─────────────────────────────────────────────
     title = article.title_en or article.raw_title
     seo = build_seo_metadata(article.id, title, article.summary)
     article.slug = seo["slug"]
@@ -58,49 +60,44 @@ def approve_item(
     article.og_description = seo["og_description"]
     article.canonical_url = seo["canonical_url"]
 
-    db.commit()
-    db.refresh(article)
+    db.collection("news_articles").document(article.id).set(article.model_dump())
 
-    logger.info("Published article %d (slug: %s).", article.id, article.slug)
+    logger.info("Published article %s (slug: %s).", article.id, article.slug)
     return article
-
-
-# ─────────────────────────────────────────────────────────────────────
-#  Reject
-# ─────────────────────────────────────────────────────────────────────
 
 
 def reject_item(
-    db: Session,
+    db: firestore.Client,
     queue_item: ReviewQueue,
     notes: str | None = None,
 ) -> NewsArticle:
-    if queue_item.status != ReviewStatus.PENDING:
+    if queue_item.status != ReviewStatus.PENDING.value:
         raise ValueError(f"Item {queue_item.id} is not pending.")
 
-    article = queue_item.article
+    article_doc = db.collection("news_articles").document(queue_item.article_id).get()
+    if not article_doc.exists:
+        raise ValueError(f"Article {queue_item.article_id} not found.")
+    article = NewsArticle(id=article_doc.id, **article_doc.to_dict())
 
-    queue_item.status = ReviewStatus.REJECTED
+    queue_item.status = ReviewStatus.REJECTED.value
     queue_item.reviewed_at = _utcnow()
     queue_item.reviewer_notes = notes
 
-    article.status = ArticleStatus.REJECTED
+    db.collection("review_queue").document(queue_item.id).update({
+        "status": queue_item.status,
+        "reviewed_at": queue_item.reviewed_at,
+        "reviewer_notes": queue_item.reviewer_notes
+    })
 
-    db.commit()
-    db.refresh(article)
+    article.status = ArticleStatus.REJECTED.value
+    db.collection("news_articles").document(article.id).update({"status": article.status})
 
-    logger.info("Rejected article %d.", article.id)
+    logger.info("Rejected article %s.", article.id)
     return article
 
 
-# ─────────────────────────────────────────────────────────────────────
-#  Unpublish
-# ─────────────────────────────────────────────────────────────────────
-
-
-def unpublish(db: Session, article: NewsArticle) -> NewsArticle:
-    article.status = ArticleStatus.DRAFT
-    db.commit()
-    db.refresh(article)
-    logger.info("Unpublished article %d.", article.id)
+def unpublish(db: firestore.Client, article: NewsArticle) -> NewsArticle:
+    article.status = ArticleStatus.DRAFT.value
+    db.collection("news_articles").document(article.id).update({"status": article.status})
+    logger.info("Unpublished article %s.", article.id)
     return article

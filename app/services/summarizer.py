@@ -87,7 +87,7 @@ def _extractive_summarize(text: str, max_words: int) -> str:
 
     if not sentences:
         words = text.split()
-        return " ".join(words[:max_words]) + ("…" if len(words) > max_words else "")
+        return " ".join(words[:max_words])
 
     word_freq: dict[str, int] = {}
     for sentence in sentences:
@@ -119,10 +119,16 @@ def _extractive_summarize(text: str, max_words: int) -> str:
 
     if not summary_parts:
         words = text.split()
-        return " ".join(words[:max_words]) + "…"
+        return " ".join(words[:max_words])
 
     ordered = sorted(summary_parts, key=sentences.index)
-    return " ".join(ordered).strip()
+    res = " ".join(ordered).strip()
+    
+    # Strictly truncate or pad to exactly max_words if possible for extractive
+    res_words = res.split()
+    if len(res_words) > max_words:
+        res = " ".join(res_words[:max_words])
+    return res
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -136,7 +142,7 @@ def _api_summarize(text: str, max_words: int, provider: str) -> str:
 
         if provider == "gemma":
             client = OpenAI(
-                api_key=settings.gemma_api_key or "mock_key",
+                api_key=settings.groq_api_key or settings.gemma_api_key or "mock_key",
                 base_url=settings.gemma_api_base,
             )
             model = settings.gemma_model
@@ -154,9 +160,14 @@ def _api_summarize(text: str, max_words: int, provider: str) -> str:
                 {
                     "role": "user",
                     "content": (
-                        f"Write a concise, original news note in English of no more than "
-                        f"{max_words} words summarising the following article. "
-                        "Do NOT copy sentences directly. Return ONLY the summary.\n\n"
+                        "You are a professional news editor. Write a fluent, natural news summary in English "
+                        f"summarizing the following article. The summary MUST be exactly {max_words} words long (minimum {max_words}, maximum {max_words}).\n"
+                        "Constraints:\n"
+                        "- Provide ONLY the summary text.\n"
+                        "- Do NOT use bullet points.\n"
+                        "- Do NOT use markdown formatting (no # symbols, no - list formatting, no asterisks).\n"
+                        "- Do NOT use AI-generated sounding language or generic filler text.\n"
+                        "- Maintain a factual, professional newsroom writing style.\n\n"
                         f"Article:\n{text[:4000]}"
                     ),
                 }
@@ -216,7 +227,8 @@ def summarize_text(text: str, max_words: Optional[int] = None) -> tuple[str, str
     if not text or len(text.split()) < 10:
         return text, "passthrough"
 
-    max_w = max_words or settings.summary_max_words
+    # User requested exactly 50 words for summary max/min
+    max_w = 50
     provider = settings.summarizer_provider
 
     if provider in ("openai", "gemma"):

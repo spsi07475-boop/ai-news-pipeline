@@ -5,13 +5,9 @@ Pydantic v2 schemas for all API request/response objects.
 """
 
 from datetime import datetime
-from typing import Optional
+from typing import Optional, Any
 
 from pydantic import BaseModel, ConfigDict, Field
-
-# ─────────────────────────────────────────────────────────────────────
-#  Shared / utility
-# ─────────────────────────────────────────────────────────────────────
 
 
 class MessageResponse(BaseModel):
@@ -24,22 +20,15 @@ class HealthResponse(BaseModel):
     version: str = "2.0.0"
 
 
-# ─────────────────────────────────────────────────────────────────────
-#  NewsSource schemas
-# ─────────────────────────────────────────────────────────────────────
-
-
 class NewsSourceResponse(BaseModel):
-    """Full source info including failure-tracking fields."""
-
     model_config = ConfigDict(from_attributes=True)
 
-    id: int
+    id: str
     name: str
     domain: str
     feed_url: str
     is_active: bool
-    health_status: str  # "active" | "degraded" | "disabled"
+    health_status: str
 
     last_fetched: Optional[datetime] = None
     last_success_at: Optional[datetime] = None
@@ -51,9 +40,7 @@ class NewsSourceResponse(BaseModel):
 
 
 class SourceHealthSummary(BaseModel):
-    """Compact per-source health block used inside the dashboard."""
-
-    id: int
+    id: str
     name: str
     domain: str
     is_active: bool
@@ -66,8 +53,6 @@ class SourceHealthSummary(BaseModel):
 
 
 class SourceHealthCounts(BaseModel):
-    """Aggregate counts of source health states for the dashboard."""
-
     total: int
     active: int
     degraded: int
@@ -75,27 +60,19 @@ class SourceHealthCounts(BaseModel):
     sources: list[SourceHealthSummary]
 
 
-# ─────────────────────────────────────────────────────────────────────
-#  NewsArticle schemas
-# ─────────────────────────────────────────────────────────────────────
-
-
 class NewsArticleSummary(BaseModel):
-    """Frontend-ready card for list / homepage views."""
-
     model_config = ConfigDict(from_attributes=True)
 
-    id: int
+    id: str
     slug: Optional[str] = None
     title: str
     summary: Optional[str] = None
     category: Optional[str] = None
-    tags: str = "[]"
+    tags: Any = []
     image_url: Optional[str] = None
     author: Optional[str] = None
     is_breaking: bool
 
-    # Source Info
     source_name: str
     source_domain: str
     source_url: str
@@ -105,8 +82,6 @@ class NewsArticleSummary(BaseModel):
 
 
 class NewsArticleDetail(NewsArticleSummary):
-    """Full article including content and SEO fields."""
-
     content: Optional[str] = None
 
     meta_description: Optional[str] = None
@@ -122,23 +97,15 @@ class PaginatedNews(BaseModel):
     items: list[NewsArticleSummary]
 
 
-# ─────────────────────────────────────────────────────────────────────
-#  ReviewQueue schemas
-# ─────────────────────────────────────────────────────────────────────
-
-
 class ReviewQueueItem(BaseModel):
-    """Admin queue view."""
-
     model_config = ConfigDict(from_attributes=True)
 
-    id: int
-    article_id: int
+    id: str
+    article_id: str
     status: str
     reviewer_notes: Optional[str] = None
     created_at: datetime
 
-    # Flattened article info for easy display
     article_title: str
     article_category: Optional[str] = None
     quality_score: float
@@ -154,22 +121,13 @@ class PaginatedQueue(BaseModel):
 
 
 class ReviewRequest(BaseModel):
-    """Body for single approve/reject endpoints."""
-
     notes: Optional[str] = Field(default=None, max_length=2000)
     is_breaking: Optional[bool] = None
 
 
 class BulkReviewRequest(BaseModel):
-    """Body for bulk approve."""
-
-    article_ids: list[int]
+    article_ids: list[str]
     notes: Optional[str] = Field(default=None, max_length=2000)
-
-
-# ─────────────────────────────────────────────────────────────────────
-#  PipelineRun schemas
-# ─────────────────────────────────────────────────────────────────────
 
 
 class PipelineRunStats(BaseModel):
@@ -186,17 +144,17 @@ class PipelineRunStats(BaseModel):
 class PipelineRunResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
-    id: int
+    id: str
     status: str
     started_at: datetime
     finished_at: Optional[datetime] = None
     execution_time_ms: Optional[float] = None
-    stats: str  # raw JSON – client can parse
+    stats: Any
     error_message: Optional[str] = None
 
 
 class PipelineTriggerResponse(BaseModel):
-    run_id: int
+    run_id: str
     message: str
     triggered_by: str
 
@@ -206,11 +164,6 @@ class SourceStatsResponse(BaseModel):
     fetched: int
     failed: int
     approved: int
-
-
-# ─────────────────────────────────────────────────────────────────────
-#  Dashboard schema
-# ─────────────────────────────────────────────────────────────────────
 
 
 class PipelineMetrics(BaseModel):

@@ -27,10 +27,14 @@ class Settings(BaseSettings):
 
     log_path: str = "app.log"
 
-    # ── Database ───────────────────────────────────────────────────
-    database_url: str = "sqlite:///./news.db"
-    supabase_url: str = ""
-    supabase_key: str = ""
+    # ── Firebase ───────────────────────────────────────────────────
+    firebase_project_id: str = ""
+    firebase_private_key: str = ""
+    firebase_client_email: str = ""
+
+    # ── Google Drive ───────────────────────────────────────────────
+    google_drive_folder_id: str = ""
+    google_drive_credentials_json: str = ""
 
     # ── News Collection ────────────────────────────────────────────
     enable_scheduler: bool = True
@@ -47,6 +51,7 @@ class Settings(BaseSettings):
     openai_model: str = "gpt-4o-mini"
 
     # Gemma specifics (can be Groq, Google, or local Ollama URL)
+    groq_api_key: str = ""
     gemma_api_key: str = ""
     gemma_api_base: str = (
         "https://api.groq.com/openai/v1"  # Defaulting to Groq for fast Gemma

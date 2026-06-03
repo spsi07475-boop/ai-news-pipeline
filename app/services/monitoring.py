@@ -1,15 +1,7 @@
 """
 app/services/monitoring.py
 ─────────────────────────────────────────────────────────────────────
-Source health tracking, failure recording, and execution monitoring.
-
-Public API
-----------
-    record_source_success(db, source)          → resets failure counters
-    record_source_failure(db, source, reason)  → increments counters, logs
-    auto_disable_if_needed(db, source)         → disables after N failures
-    get_source_health_summary(db)              → list[dict] for admin API
-    log_execution_time(func)                   → decorator (unchanged)
+Source health tracking, failure recording, and execution monitoring using Firestore.
 """
 
 import logging
@@ -18,45 +10,28 @@ from datetime import datetime, timezone
 from functools import wraps
 from typing import Any, Callable
 
-from sqlalchemy.orm import Session
-
+from google.cloud import firestore
 from app.models import NewsSource, SourceStatus
 
 logger = logging.getLogger(__name__)
 
-# ─────────────────────────────────────────────────────────────────────
-#  Constants
-# ─────────────────────────────────────────────────────────────────────
-
-#: Number of consecutive failures before a source is auto-disabled.
 MAX_CONSECUTIVE_FAILURES: int = 5
-
-#: Base backoff window in minutes for exponential retry schedule.
 BACKOFF_BASE_MINUTES: int = 15
-
-#: Cap the exponent so we don't wait more than ~32 hours between retries.
 BACKOFF_MAX_EXPONENT: int = 6
 
 
-# ─────────────────────────────────────────────────────────────────────
-#  Source health recorders
-# ─────────────────────────────────────────────────────────────────────
-
-
-def record_source_success(db: Session, source: NewsSource) -> None:
-    """
-    Record a successful feed fetch.
-
-    - Sets last_success_at to now (UTC).
-    - Resets consecutive_failures to 0.
-    - Clears last_failure_reason.
-    - Does NOT commit — caller is responsible for the transaction.
-    """
+def record_source_success(db: firestore.Client, source: NewsSource) -> None:
     now = datetime.now(timezone.utc)
     source.last_success_at = now
     source.consecutive_failures = 0
     source.last_failure_reason = None
-    db.flush()
+    
+    if source.id:
+        db.collection("news_sources").document(source.id).update({
+            "last_success_at": now,
+            "consecutive_failures": 0,
+            "last_failure_reason": None
+        })
     logger.info(
         "[SOURCE OK] %s (%s) — consecutive_failures reset to 0",
         source.name,
@@ -65,24 +40,25 @@ def record_source_success(db: Session, source: NewsSource) -> None:
 
 
 def record_source_failure(
-    db: Session,
+    db: firestore.Client,
     source: NewsSource,
     reason: str,
 ) -> None:
-    """
-    Record a feed fetch failure.
-
-    - Sets last_failure_at to now (UTC).
-    - Stores the reason string in last_failure_reason.
-    - Increments consecutive_failures and retry_count.
-    - Does NOT commit — caller is responsible for the transaction.
-    """
     now = datetime.now(timezone.utc)
+    reason_str = reason[:1000]
     source.last_failure_at = now
-    source.last_failure_reason = reason[:1000]  # guard against huge stack traces
+    source.last_failure_reason = reason_str
     source.consecutive_failures += 1
     source.retry_count += 1
-    db.flush()
+    
+    if source.id:
+        db.collection("news_sources").document(source.id).update({
+            "last_failure_at": now,
+            "last_failure_reason": reason_str,
+            "consecutive_failures": firestore.Increment(1),
+            "retry_count": firestore.Increment(1)
+        })
+        
     logger.warning(
         "[SOURCE FAIL] %s (%s) — consecutive_failures=%d retry_count=%d reason=%r",
         source.name,
@@ -93,58 +69,41 @@ def record_source_failure(
     )
     if source.consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
         logger.warning(
-            "[SOURCE DEGRADED] %s (%s) reached %d consecutive RSS failures. "
-            "Current health_status=%s reason=%r",
+            "[SOURCE DEGRADED] %s (%s) reached %d consecutive RSS failures.",
             source.name,
             source.domain,
-            source.consecutive_failures,
-            source.health_status,
-            source.last_failure_reason,
+            source.consecutive_failures
         )
 
 
 def auto_disable_if_needed(
-    db: Session,
+    db: firestore.Client,
     source: NewsSource,
     max_failures: int = MAX_CONSECUTIVE_FAILURES,
 ) -> bool:
-    """
-    Disable a source when it has hit the consecutive-failure limit.
-
-    Returns True if the source was just disabled, False otherwise.
-    Does NOT commit — caller is responsible for the transaction.
-    """
     if source.consecutive_failures >= max_failures and source.is_active:
         source.is_active = False
-        db.flush()
+        if source.id:
+            db.collection("news_sources").document(source.id).update({
+                "is_active": False
+            })
         logger.error(
-            "[SOURCE DISABLED] %s (%s) auto-disabled after %d consecutive failures. "
-            "Last reason: %r. Re-enable via POST /api/v1/admin/sources/%d/enable",
+            "[SOURCE DISABLED] %s (%s) auto-disabled after %d consecutive failures.",
             source.name,
             source.domain,
-            source.consecutive_failures,
-            source.last_failure_reason,
-            source.id,
+            source.consecutive_failures
         )
         return True
     return False
 
 
-# ─────────────────────────────────────────────────────────────────────
-#  Source health summary (for admin endpoints)
-# ─────────────────────────────────────────────────────────────────────
-
-
-def get_source_health_summary(db: Session) -> list[dict]:
-    """
-    Return a list of health dicts for every NewsSource in the DB.
-
-    Each dict has:
-        id, name, domain, feed_url, is_active, health_status,
-        last_fetched, last_success_at, last_failure_at,
-        last_failure_reason, consecutive_failures, retry_count
-    """
-    sources = db.query(NewsSource).order_by(NewsSource.id).all()
+def get_source_health_summary(db: firestore.Client) -> list[dict]:
+    docs = db.collection("news_sources").stream()
+    sources = []
+    for doc in docs:
+        src = NewsSource(id=doc.id, **doc.to_dict())
+        sources.append(src)
+        
     return [
         {
             "id": src.id,
@@ -164,19 +123,7 @@ def get_source_health_summary(db: Session) -> list[dict]:
     ]
 
 
-def get_source_health_counts(db: Session) -> dict:
-    """
-    Return aggregate counts of source health states for the dashboard.
-
-    Returns:
-        {
-            "total": int,
-            "active": int,
-            "degraded": int,
-            "disabled": int,
-            "sources": [ ... full health summary ... ]
-        }
-    """
+def get_source_health_counts(db: firestore.Client) -> dict:
     summary = get_source_health_summary(db)
     active = sum(1 for s in summary if s["health_status"] == SourceStatus.ACTIVE.value)
     degraded = sum(1 for s in summary if s["health_status"] == SourceStatus.DEGRADED.value)
@@ -190,14 +137,7 @@ def get_source_health_counts(db: Session) -> dict:
     }
 
 
-# ─────────────────────────────────────────────────────────────────────
-#  Execution timer decorator (unchanged from original)
-# ─────────────────────────────────────────────────────────────────────
-
-
 def log_execution_time(func: Callable) -> Callable:
-    """Decorator to log the execution time of a function."""
-
     @wraps(func)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
         start_time = time.perf_counter()

@@ -12,10 +12,12 @@ pydantic-settings>=2.3.0
 python-dotenv>=1.0.0
 
 # ─────────────────────────────────────────────────────────────────────
-# Database
+# Firebase & Google APIs
 # ─────────────────────────────────────────────────────────────────────
-sqlalchemy>=2.0.30
-psycopg2-binary>=2.9.9
+firebase-admin>=6.5.0
+google-api-python-client>=2.130.0
+google-auth-httplib2>=0.2.0
+google-auth-oauthlib>=1.2.0
 
 # ─────────────────────────────────────────────────────────────────────
 # News collection
@@ -37,7 +39,8 @@ apscheduler>=3.10.4
 # Optional: OpenAI (for translation/summarisation)
 # Install manually: pip install openai
 # ─────────────────────────────────────────────────────────────────────
-# openai>=1.30.0
+# ─────────────────────────────────────────────────────────────────────
+openai>=1.30.0
 
 # ─────────────────────────────────────────────────────────────────────
 # Testing
