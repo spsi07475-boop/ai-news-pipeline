@@ -58,8 +58,8 @@ def validate_startup() -> None:
         raise RuntimeError(err_msg)
 
     # Check summarization credentials
-    if settings.summarizer_provider == "gemma" and not settings.gemma_api_key:
-        err_msg = "Startup failed: GEMMA_API_KEY must be provided when SUMMARIZER_PROVIDER=gemma"
+    if settings.summarizer_provider == "gemma" and not (settings.gemma_api_key or settings.groq_api_key):
+        err_msg = "Startup failed: GEMMA_API_KEY or GROQ_API_KEY must be provided when SUMMARIZER_PROVIDER=gemma"
         logger.critical(err_msg)
         raise RuntimeError(err_msg)
     elif settings.summarizer_provider == "openai" and not settings.openai_api_key:
