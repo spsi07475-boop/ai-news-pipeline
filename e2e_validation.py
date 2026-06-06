@@ -2,12 +2,11 @@ import os
 import sys
 import logging
 import json
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
+from google.cloud import firestore
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
-from app.database import Base, get_db
+from app.database import get_firestore_client
 from app.main import app
 from app.models import NewsSource, NewsArticle, ReviewQueue, PipelineRun
 from fastapi.testclient import TestClient
@@ -49,25 +48,24 @@ def run_validation():
             client.post(f"/api/v1/admin/queue/{item_2['id']}/approve", json={"is_breaking": False})
     
     print("\n--- 2. Database Counts ---")
-    # Need to query actual DB for counts
-    # But we can also trigger DB directly via session
-    from app.database import SessionLocal
-    db = SessionLocal()
+    from app.database import get_firestore_client
+    db = get_firestore_client()
     
-    sources_count = db.query(NewsSource).count()
-    articles_count = db.query(NewsArticle).count()
-    queue_count = db.query(ReviewQueue).count()
-    runs_count = db.query(PipelineRun).count()
+    sources_count = len(list(db.collection("news_sources").stream()))
+    articles_count = len(list(db.collection("news_articles").stream()))
+    queue_count = len(list(db.collection("review_queue").stream()))
+    runs_count = len(list(db.collection("pipeline_runs").stream()))
     print(f"NewsSources: {sources_count}")
     print(f"NewsArticles: {articles_count}")
     print(f"ReviewQueue (total entries): {queue_count}")
     print(f"PipelineRuns: {runs_count}")
     
-    # We will get a specific published article to test slug
-    published_article = db.query(NewsArticle).filter(NewsArticle.status == "published").first()
+    pub_docs = list(db.collection("news_articles")\
+        .where(filter=firestore.FieldFilter("status", "==", "published"))\
+        .limit(1).stream())
+    published_article = NewsArticle(id=pub_docs[0].id, **pub_docs[0].to_dict()) if pub_docs else None
     test_slug = published_article.slug if published_article else None
     test_category = published_article.category if published_article else "Technology"
-    db.close()
 
     print("\n--- 3. Testing Public Endpoints ---")
     

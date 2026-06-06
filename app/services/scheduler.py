@@ -9,6 +9,7 @@ import os
 import sys
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.events import EVENT_JOB_EXECUTED, EVENT_JOB_ERROR, EVENT_JOB_MISSED
+from google.cloud import firestore
 from app.config import settings
 from app.database import get_firestore_client
 from app.models import SchedulerLog

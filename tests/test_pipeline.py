@@ -12,55 +12,26 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
 import app.models  # registers all ORM models on Base.metadata
-from app.database import Base, get_db
+from app.database import get_db
 from app.main import app
 
 # ─────────────────────────────────────────────────────────────────────
 #  Test database (shared in-memory SQLite via StaticPool)
 # ─────────────────────────────────────────────────────────────────────
 
-_engine = create_engine(
-    "sqlite://",
-    connect_args={"check_same_thread": False},
-    poolclass=StaticPool,
-)
-TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=_engine)
 
 
-def _override_get_db():
-    db = TestingSessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
-
-
-@pytest.fixture(scope="module")
 def client():
-    Base.metadata.create_all(bind=_engine)
-    app.dependency_overrides[get_db] = _override_get_db
-    with TestClient(app, raise_server_exceptions=True) as c:
+    
+        with TestClient(app, raise_server_exceptions=True) as c:
         yield c
-    Base.metadata.drop_all(bind=_engine)
+    
     app.dependency_overrides.clear()
 
 
 @pytest.fixture
-def db():
-    """Provide a DB session for direct service-layer tests."""
-    Base.metadata.create_all(bind=_engine)
-    session = TestingSessionLocal()
-    try:
-        yield session
-    finally:
-        session.close()
-
-
 # ─────────────────────────────────────────────────────────────────────
 #  Health & Root
 # ─────────────────────────────────────────────────────────────────────

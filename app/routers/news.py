@@ -8,7 +8,7 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from google.cloud import firestore
-from datetime import datetime
+from datetime import datetime, timezone
 
 from app.database import get_db
 from app.models import ArticleStatus, NewsArticle, NewsSource
@@ -182,7 +182,10 @@ def search_news(
             matched_items.append(NewsArticle(id=doc.id, **data))
             
     # Sort by published_at
-    matched_items.sort(key=lambda x: x.published_at or datetime.min, reverse=True)
+    matched_items.sort(
+        key=lambda x: x.published_at or datetime.min.replace(tzinfo=timezone.utc),
+        reverse=True
+    )
     
     total = len(matched_items)
     start = (page - 1) * page_size

@@ -7,7 +7,7 @@ from app.services.pipeline import _process_article
 from app.models import NewsArticle, ArticleStatus
 
 
-from tests.test_pipeline import db
+
 
 
 def test_chunk_text_empty():

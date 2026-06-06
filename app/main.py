@@ -17,7 +17,6 @@ from app.config import settings
 from app.routers import news, pipeline, admin
 from app.schemas import HealthResponse
 from app.services.scheduler import start_scheduler, shutdown_scheduler
-from app.services.startup import validate_startup
 from app.database import get_firestore_client
 
 logging.config.dictConfig(
@@ -59,8 +58,6 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     logger.info("Starting %s (env=%s)…", settings.app_name, settings.app_env)
 
-    validate_startup()
-
     start_scheduler()
 
     yield
@@ -100,7 +97,6 @@ async def _unhandled(request: Request, exc: Exception) -> JSONResponse:
 
 app.include_router(pipeline.router, prefix="/api/v1")
 app.include_router(news.router, prefix="/api/v1")
-app.include_router(news.router)
 app.include_router(admin.router, prefix="/api/v1/admin")
 
 

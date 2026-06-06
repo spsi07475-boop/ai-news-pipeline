@@ -25,12 +25,9 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import patch, MagicMock
 
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
 import app.models  # registers ORM on Base.metadata
-from app.database import Base, get_db
+from app.database import get_db
 from app.main import app
 from app.models import NewsSource
 
@@ -38,38 +35,13 @@ from app.models import NewsSource
 #  Shared in-memory database
 # ─────────────────────────────────────────────────────────────────────
 
-_engine = create_engine(
-    "sqlite://",
-    connect_args={"check_same_thread": False},
-    poolclass=StaticPool,
-)
-_Session = sessionmaker(autocommit=False, autoflush=False, bind=_engine)
 
 
-def _override_get_db():
-    db = _Session()
-    try:
-        yield db
-    finally:
-        db.close()
-
-
-@pytest.fixture(scope="module", autouse=True)
 def setup_db():
-    Base.metadata.create_all(bind=_engine)
-    app.dependency_overrides[get_db] = _override_get_db
-    yield
-    Base.metadata.drop_all(bind=_engine)
+    
+        yield
+    
     app.dependency_overrides.clear()
-
-
-@pytest.fixture
-def db():
-    """Fresh session for each test; rollback on teardown."""
-    session = _Session()
-    yield session
-    session.rollback()
-    session.close()
 
 
 @pytest.fixture

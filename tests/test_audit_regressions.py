@@ -2,45 +2,20 @@ from datetime import datetime, timezone
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
 import app.models  # registers ORM models on Base.metadata
-from app.database import Base, get_db
+from app.database import get_db
 from app.main import app
 from app.models import ArticleStatus, NewsArticle, NewsSource, ReviewQueue, ReviewStatus
 
 
-_engine = create_engine(
-    "sqlite://",
-    connect_args={"check_same_thread": False},
-    poolclass=StaticPool,
-)
-TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=_engine)
 
 
-def _override_get_db():
-    db = TestingSessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
-
-
-@pytest.fixture(scope="module", autouse=True)
 def setup_db():
-    Base.metadata.create_all(bind=_engine)
-    app.dependency_overrides[get_db] = _override_get_db
-    yield
-    Base.metadata.drop_all(bind=_engine)
+    
+        yield
+    
     app.dependency_overrides.clear()
-
-
-@pytest.fixture(autouse=True)
-def clear_db():
-    Base.metadata.drop_all(bind=_engine)
-    Base.metadata.create_all(bind=_engine)
 
 
 @pytest.fixture
@@ -50,15 +25,6 @@ def client():
 
 
 @pytest.fixture
-def db():
-    session = TestingSessionLocal()
-    try:
-        yield session
-    finally:
-        session.rollback()
-        session.close()
-
-
 def _source(db, domain="audit.test"):
     source = NewsSource(name="Audit Source", domain=domain, feed_url="https://audit.test/rss")
     db.add(source)

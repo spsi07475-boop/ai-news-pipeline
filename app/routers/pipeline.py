@@ -189,7 +189,7 @@ def get_source_stats(
         return []
         
     latest_run = PipelineRun(id=docs[0].id, **docs[0].to_dict())
-    stats_dict = latest_run.get_stats()
+    stats_dict = latest_run.stats if isinstance(latest_run.stats, dict) else {}
     source_stats = stats_dict.get("source_stats", {})
 
     res = []

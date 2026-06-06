@@ -5,7 +5,6 @@ Production startup validation for News Ingestion Pipeline.
 """
 
 import logging
-import os
 from app.config import settings
 
 logger = logging.getLogger(__name__)
