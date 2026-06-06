@@ -46,7 +46,7 @@ def cleanup_old_records(
     articles = list(db.collection("news_articles").where(filter=firestore.FieldFilter("created_at", "<", article_cutoff)).stream())
     stale_article_ids = []
     for doc in articles:
-        data = doc.to_dict()
+        data = doc.to_dict() or {}
         if data.get("status") != ArticleStatus.PUBLISHED.value:
             stale_article_ids.append(doc.id)
             doc.reference.delete()
@@ -55,7 +55,7 @@ def cleanup_old_records(
     # Delete review queue items
     reviews = list(db.collection("review_queue").stream())
     for doc in reviews:
-        data = doc.to_dict()
+        data = doc.to_dict() or {}
         created_at = data.get("created_at")
         article_id = data.get("article_id")
         

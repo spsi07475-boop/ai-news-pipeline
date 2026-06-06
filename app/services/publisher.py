@@ -30,7 +30,7 @@ def approve_item(
         raise ValueError(f"Item {queue_item.id} is not pending.")
 
     article_doc = db.collection("news_articles").document(queue_item.article_id).get()
-    if not article_doc.exists:
+    if not article_doc.exists:  # type: ignore[union-attr]
         raise ValueError(f"Article {queue_item.article_id} not found.")
     article = model_from_doc(NewsArticle, article_doc)
 
@@ -76,7 +76,7 @@ def reject_item(
         raise ValueError(f"Item {queue_item.id} is not pending.")
 
     article_doc = db.collection("news_articles").document(queue_item.article_id).get()
-    if not article_doc.exists:
+    if not article_doc.exists:  # type: ignore[union-attr]
         raise ValueError(f"Article {queue_item.article_id} not found.")
     article = model_from_doc(NewsArticle, article_doc)
 

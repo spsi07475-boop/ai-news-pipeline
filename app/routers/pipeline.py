@@ -60,7 +60,7 @@ def get_review_queue(
     for item in items:
         # Fetch article
         article_doc = db.collection("news_articles").document(item.article_id).get()
-        if article_doc.exists:
+        if article_doc.exists:  # type: ignore[union-attr]
             article = model_from_doc(NewsArticle, article_doc)
             source = sources.get(article.source_id)
             
@@ -95,7 +95,7 @@ def approve_queue_item(
     db: firestore.Client = Depends(get_db),
 ) -> MessageResponse:
     item_doc = db.collection("review_queue").document(item_id).get()
-    if not item_doc.exists:
+    if not item_doc.exists:  # type: ignore[union-attr]
         raise HTTPException(status_code=404, detail="Queue item not found")
         
     item = model_from_doc(ReviewQueue, item_doc)
@@ -118,7 +118,7 @@ def reject_queue_item(
     db: firestore.Client = Depends(get_db),
 ) -> MessageResponse:
     item_doc = db.collection("review_queue").document(item_id).get()
-    if not item_doc.exists:
+    if not item_doc.exists:  # type: ignore[union-attr]
         raise HTTPException(status_code=404, detail="Queue item not found")
         
     item = model_from_doc(ReviewQueue, item_doc)

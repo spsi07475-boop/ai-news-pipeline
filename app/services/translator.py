@@ -164,7 +164,8 @@ def _translate_openai(text: str, source_lang: str) -> str:
                 ],
                 temperature=0.2,
             )
-            return response.choices[0].message.content.strip()
+            content = response.choices[0].message.content
+            return content.strip() if content else ""
         except Exception as exc:
             logger.warning("OpenAI translation attempt %d failed: %s", attempt, exc)
             if attempt == 3:

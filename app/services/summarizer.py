@@ -176,7 +176,8 @@ def _api_summarize(text: str, max_words: int, provider: str) -> str:
             temperature=0.5,
             max_tokens=max_words * 2,
         )
-        return response.choices[0].message.content.strip()
+        content = response.choices[0].message.content
+        return content.strip() if content else ""
     except Exception as exc:
         logger.warning(
             "%s summarisation failed: %s – falling back to local.",

@@ -57,9 +57,13 @@ def seed_sources_if_empty(db: firestore.Client) -> None:
     if not docs:
         logger.info("Database empty. Seeding default NewsSources...")
         for source_data in DEFAULT_FEEDS:
-            # Add to firestore
             doc_ref = sources_ref.document()
-            source = NewsSource(id=doc_ref.id, **source_data)
+            source = NewsSource(
+                id=doc_ref.id,
+                name=source_data["name"],
+                domain=source_data["domain"],
+                feed_url=source_data["feed_url"],
+            )
             doc_ref.set(source.model_dump(exclude={"id"}))
 
 

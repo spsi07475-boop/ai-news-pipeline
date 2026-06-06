@@ -100,7 +100,7 @@ def enable_source(source_id: str, db: firestore.Client = Depends(get_db)):
     doc_ref = db.collection("news_sources").document(source_id)
     doc = doc_ref.get()
     
-    if not doc.exists:
+    if not doc.exists:  # type: ignore[union-attr]
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Source {source_id} not found",
@@ -147,7 +147,7 @@ def disable_source(source_id: str, db: firestore.Client = Depends(get_db)):
     doc_ref = db.collection("news_sources").document(source_id)
     doc = doc_ref.get()
     
-    if not doc.exists:
+    if not doc.exists:  # type: ignore[union-attr]
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Source {source_id} not found",
@@ -189,19 +189,18 @@ def get_scheduler_logs(
     db: firestore.Client = Depends(get_db),
 ):
     docs = list(db.collection("scheduler_logs").order_by("created_at", direction=firestore.Query.DESCENDING).limit(limit).stream())
-    return {
-        "logs": [
-            {
-                "id": doc.id,
-                "job_id": doc.to_dict().get("job_id"),
-                "status": doc.to_dict().get("status"),
-                "message": doc.to_dict().get("message"),
-                "scheduled_at": doc.to_dict().get("scheduled_at"),
-                "created_at": doc.to_dict().get("created_at"),
-            }
-            for doc in docs
-        ]
-    }
+    logs = []
+    for doc in docs:
+        data = doc.to_dict() or {}
+        logs.append({
+            "id": doc.id,
+            "job_id": data.get("job_id"),
+            "status": data.get("status"),
+            "message": data.get("message"),
+            "scheduled_at": data.get("scheduled_at"),
+            "created_at": data.get("created_at"),
+        })
+    return {"logs": logs}
 
 
 @router.get("/database/health")

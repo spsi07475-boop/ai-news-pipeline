@@ -172,7 +172,7 @@ def search_news(
     q_lower = q.lower()
     matched_items = []
     for doc in docs:
-        data = doc.to_dict()
+        data = doc.to_dict() or {}
         if (
             q_lower in str(data.get("title_en", "")).lower() or
             q_lower in str(data.get("raw_title", "")).lower() or

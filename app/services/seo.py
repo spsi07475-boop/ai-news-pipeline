@@ -28,7 +28,7 @@ def detect_breaking(title: str, content: str = "") -> bool:
     return any(keyword in haystack for keyword in BREAKING_KEYWORDS)
 
 
-def build_seo_metadata(article_id: int, title: str, summary: str | None) -> dict:
+def build_seo_metadata(article_id: str, title: str, summary: str | None) -> dict:
     base_slug = slugify(title)[:100]
     description_source = summary or title
     meta_description = description_source[:160]

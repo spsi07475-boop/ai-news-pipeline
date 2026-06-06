@@ -49,9 +49,9 @@ class FileLock:
                     self.fd = None
                     return False
             else:
-                import fcntl
+                import fcntl  # type: ignore
                 try:
-                    fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # type: ignore
                     return True
                 except OSError:
                     os.close(self.fd)
@@ -68,8 +68,8 @@ class FileLock:
                     os.lseek(self.fd, 0, 0)
                     msvcrt.locking(self.fd, msvcrt.LK_UNLCK, 1)
                 else:
-                    import fcntl
-                    fcntl.flock(self.fd, fcntl.LOCK_UN)
+                    import fcntl  # type: ignore
+                    fcntl.flock(self.fd, fcntl.LOCK_UN)  # type: ignore
             except Exception:
                 pass
             finally:
