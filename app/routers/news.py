@@ -1,0 +1,247 @@
+"""
+app/routers/news.py
+─────────────────────────────────────────────────────────────────────
+Public-facing news endpoints (the website-facing API) using Firestore.
+"""
+
+import logging
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from google.cloud import firestore
+from datetime import datetime, timezone
+
+from app.database import get_db
+from app.models import ArticleStatus, NewsArticle, NewsSource
+from app.schemas import NewsArticleDetail, NewsArticleSummary, PaginatedNews
+from app.services.firestore_utils import model_from_doc
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/news", tags=["News (Public)"])
+
+
+def _get_sources_map(db: firestore.Client) -> dict[str, NewsSource]:
+    sources = {}
+    docs = db.collection("news_sources").stream()
+    for doc in docs:
+        sources[doc.id] = model_from_doc(NewsSource, doc)
+    return sources
+
+
+def _to_summary(article: NewsArticle, source: NewsSource | None) -> NewsArticleSummary:
+    return NewsArticleSummary(
+        id=article.id,
+        slug=article.slug,
+        title=article.title_en or article.raw_title,
+        summary=article.summary,
+        category=article.category,
+        tags=article.tags,
+        image_url=article.image_url,
+        author=article.author,
+        is_breaking=article.is_breaking,
+        source_name=source.name if source else "Unknown",
+        source_domain=source.domain if source else "unknown",
+        source_url=article.original_url,
+        original_url=article.original_url,
+        published_at=article.published_at,
+    )
+
+
+@router.get(
+    "/",
+    response_model=PaginatedNews,
+    summary="List all published news articles",
+)
+def list_published(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    db: firestore.Client = Depends(get_db),
+) -> PaginatedNews:
+    query = db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).order_by("published_at", direction=firestore.Query.DESCENDING)
+    
+    # Simple pagination by slicing (for prod we should use start_after)
+    docs = list(query.stream())
+    total = len(docs)
+    
+    start = (page - 1) * page_size
+    end = start + page_size
+    items = [model_from_doc(NewsArticle, doc) for doc in docs[start:end]]
+    
+    sources = _get_sources_map(db)
+
+    return PaginatedNews(
+        total=total,
+        page=page,
+        page_size=page_size,
+        items=[_to_summary(a, sources.get(a.source_id)) for a in items],
+    )
+
+
+@router.get(
+    "/homepage",
+    summary="Curated homepage payload",
+)
+def get_homepage(db: firestore.Client = Depends(get_db)) -> dict:
+    sources = _get_sources_map(db)
+    
+    breaking_docs = db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).where(filter=firestore.FieldFilter("is_breaking", "==", True)).order_by("published_at", direction=firestore.Query.DESCENDING).limit(5).stream()
+    breaking = [model_from_doc(NewsArticle, doc) for doc in breaking_docs]
+    
+    latest_docs = db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).where(filter=firestore.FieldFilter("is_breaking", "==", False)).order_by("published_at", direction=firestore.Query.DESCENDING).limit(10).stream()
+    latest = [model_from_doc(NewsArticle, doc) for doc in latest_docs]
+
+    return {
+        "breaking": [_to_summary(a, sources.get(a.source_id)) for a in breaking],
+        "latest": [_to_summary(a, sources.get(a.source_id)) for a in latest],
+    }
+
+
+@router.get(
+    "/breaking",
+    response_model=PaginatedNews,
+    summary="List breaking news",
+)
+def list_breaking(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    db: firestore.Client = Depends(get_db),
+) -> PaginatedNews:
+    query = db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).where(filter=firestore.FieldFilter("is_breaking", "==", True)).order_by("published_at", direction=firestore.Query.DESCENDING)
+    
+    docs = list(query.stream())
+    total = len(docs)
+    
+    start = (page - 1) * page_size
+    end = start + page_size
+    items = [model_from_doc(NewsArticle, doc) for doc in docs[start:end]]
+    
+    sources = _get_sources_map(db)
+
+    return PaginatedNews(
+        total=total,
+        page=page,
+        page_size=page_size,
+        items=[_to_summary(a, sources.get(a.source_id)) for a in items],
+    )
+
+
+@router.get(
+    "/category/{category}",
+    response_model=PaginatedNews,
+    summary="List news by category",
+)
+def list_category(
+    category: str,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    db: firestore.Client = Depends(get_db),
+) -> PaginatedNews:
+    query = db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).where(filter=firestore.FieldFilter("category", "==", category.title())).order_by("published_at", direction=firestore.Query.DESCENDING)
+    
+    docs = list(query.stream())
+    total = len(docs)
+    
+    start = (page - 1) * page_size
+    end = start + page_size
+    items = [model_from_doc(NewsArticle, doc) for doc in docs[start:end]]
+    
+    sources = _get_sources_map(db)
+
+    return PaginatedNews(
+        total=total,
+        page=page,
+        page_size=page_size,
+        items=[_to_summary(a, sources.get(a.source_id)) for a in items],
+    )
+
+
+@router.get(
+    "/search",
+    response_model=PaginatedNews,
+    summary="Search news articles",
+)
+def search_news(
+    q: str = Query(..., min_length=2),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    db: firestore.Client = Depends(get_db),
+) -> PaginatedNews:
+    # Firestore doesn't support full-text search out of the box, filtering in memory for demo
+    docs = list(db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).stream())
+    
+    q_lower = q.lower()
+    matched_items = []
+    for doc in docs:
+        data = doc.to_dict()
+        if (
+            q_lower in str(data.get("title_en", "")).lower() or
+            q_lower in str(data.get("raw_title", "")).lower() or
+            q_lower in str(data.get("content_en", "")).lower() or
+            q_lower in str(data.get("raw_content", "")).lower() or
+            q_lower in str(data.get("summary", "")).lower()
+        ):
+            matched_items.append(model_from_doc(NewsArticle, doc))
+            
+    # Sort by published_at
+    matched_items.sort(
+        key=lambda x: x.published_at or datetime.min.replace(tzinfo=timezone.utc),
+        reverse=True
+    )
+    
+    total = len(matched_items)
+    start = (page - 1) * page_size
+    end = start + page_size
+    items = matched_items[start:end]
+    
+    sources = _get_sources_map(db)
+
+    return PaginatedNews(
+        total=total,
+        page=page,
+        page_size=page_size,
+        items=[_to_summary(a, sources.get(a.source_id)) for a in items],
+    )
+
+
+@router.get(
+    "/article/{slug}",
+    response_model=NewsArticleDetail,
+    summary="Get a single published article by slug",
+)
+def get_article_by_slug(
+    slug: str,
+    db: firestore.Client = Depends(get_db),
+) -> NewsArticleDetail:
+    docs = list(db.collection("news_articles").where(filter=firestore.FieldFilter("slug", "==", slug)).where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).limit(1).stream())
+    
+    if not docs:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Article '{slug}' not found.",
+        )
+        
+    article = model_from_doc(NewsArticle, docs[0])
+    sources = _get_sources_map(db)
+    source = sources.get(article.source_id)
+
+    return NewsArticleDetail(
+        id=article.id,
+        slug=article.slug,
+        title=article.title_en or article.raw_title,
+        content=article.content_en,
+        summary=article.summary,
+        category=article.category,
+        tags=article.tags,
+        image_url=article.image_url,
+        author=article.author,
+        is_breaking=article.is_breaking,
+        source_name=source.name if source else "Unknown",
+        source_domain=source.domain if source else "unknown",
+        source_url=article.original_url,
+        original_url=article.original_url,
+        published_at=article.published_at,
+        meta_description=article.meta_description,
+        og_title=article.og_title,
+        og_description=article.og_description,
+        canonical_url=article.canonical_url,
+    )

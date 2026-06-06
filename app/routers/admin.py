@@ -1,0 +1,209 @@
+"""
+app/routers/admin.py
+─────────────────────────────────────────────────────────────────────
+Admin endpoints for monitoring pipeline health, source metrics, and scheduling using Firestore.
+"""
+
+import logging
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from google.cloud import firestore
+
+from app.database import get_db
+from app.models import NewsSource, PipelineRun, RunStatus, SchedulerLog
+from app.schemas import (
+    DashboardResponse,
+    NewsSourceResponse,
+    PipelineMetrics,
+    SourceHealthCounts,
+    SourceHealthSummary,
+)
+from app.services.monitoring import get_source_health_counts, get_source_health_summary
+from app.services.maintenance import get_database_health
+from app.services.scheduler import get_scheduler_status
+from app.security import require_admin_api_key
+from app.services.firestore_utils import model_from_doc
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(tags=["Admin"], dependencies=[Depends(require_admin_api_key)])
+
+
+@router.get("/dashboard", response_model=DashboardResponse)
+def get_dashboard_metrics(db: firestore.Client = Depends(get_db)):
+    total_runs = 0
+    successful_runs = 0
+    failed_runs = 0
+    partial_runs = 0
+    runs_with_time = []
+
+    try:
+        docs = list(db.collection("pipeline_runs").stream())
+        total_runs = len(docs)
+        for doc in docs:
+            run = model_from_doc(PipelineRun, doc)
+            if run.status == RunStatus.SUCCESS.value:
+                successful_runs += 1
+            elif run.status == RunStatus.FAILED.value:
+                failed_runs += 1
+            elif run.status == RunStatus.PARTIAL.value:
+                partial_runs += 1
+                
+            if run.execution_time_ms is not None:
+                runs_with_time.append(run.execution_time_ms)
+    except Exception as e:
+        logger.error(f"Error getting dashboard metrics: {e}")
+
+    success_rate = 0.0
+    if total_runs > 0:
+        success_rate = (successful_runs + partial_runs) / total_runs * 100
+
+    avg_execution_time = 0.0
+    if runs_with_time:
+        avg_execution_time = sum(runs_with_time) / len(runs_with_time)
+
+    metrics = PipelineMetrics(
+        total_runs=total_runs,
+        successful_runs=successful_runs,
+        failed_runs=failed_runs,
+        partial_runs=partial_runs,
+        success_rate_percentage=round(success_rate, 2),
+        avg_execution_time_ms=round(avg_execution_time, 2),
+    )
+
+    health_counts = get_source_health_counts(db)
+    source_summaries = [
+        SourceHealthSummary(**s) for s in health_counts["sources"]
+    ]
+    source_health = SourceHealthCounts(
+        total=health_counts["total"],
+        active=health_counts["active"],
+        degraded=health_counts["degraded"],
+        disabled=health_counts["disabled"],
+        sources=source_summaries,
+    )
+
+    return DashboardResponse(metrics=metrics, source_health=source_health)
+
+
+@router.get("/sources")
+def get_source_health(db: firestore.Client = Depends(get_db)):
+    summary = get_source_health_summary(db)
+    return {"sources": summary}
+
+
+@router.post(
+    "/sources/{source_id}/enable",
+    summary="Re-enable a disabled source",
+)
+def enable_source(source_id: str, db: firestore.Client = Depends(get_db)):
+    doc_ref = db.collection("news_sources").document(source_id)
+    doc = doc_ref.get()
+    
+    if not doc.exists:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Source {source_id} not found",
+        )
+
+    source = model_from_doc(NewsSource, doc)
+
+    if source.is_active:
+        return {
+            "message": f"Source '{source.name}' is already active",
+            "source_id": source_id,
+            "health_status": source.health_status,
+        }
+
+    source.is_active = True
+    source.consecutive_failures = 0
+    source.last_failure_reason = None
+    
+    doc_ref.update({
+        "is_active": True,
+        "consecutive_failures": 0,
+        "last_failure_reason": None
+    })
+
+    logger.info(
+        "[SOURCE ENABLED] %s (id=%s) re-enabled by admin. "
+        "consecutive_failures reset to 0.",
+        source.name,
+        source.id,
+    )
+
+    return {
+        "message": f"Source '{source.name}' has been re-enabled",
+        "source_id": source_id,
+        "health_status": source.health_status,
+    }
+
+
+@router.post(
+    "/sources/{source_id}/disable",
+    summary="Manually disable a source",
+)
+def disable_source(source_id: str, db: firestore.Client = Depends(get_db)):
+    doc_ref = db.collection("news_sources").document(source_id)
+    doc = doc_ref.get()
+    
+    if not doc.exists:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Source {source_id} not found",
+        )
+
+    source = model_from_doc(NewsSource, doc)
+
+    if not source.is_active:
+        return {
+            "message": f"Source '{source.name}' is already disabled",
+            "source_id": source_id,
+            "health_status": source.health_status,
+        }
+
+    source.is_active = False
+    doc_ref.update({"is_active": False})
+
+    logger.info(
+        "[SOURCE DISABLED] %s (id=%s) manually disabled by admin.",
+        source.name,
+        source.id,
+    )
+
+    return {
+        "message": f"Source '{source.name}' has been disabled",
+        "source_id": source_id,
+        "health_status": source.health_status,
+    }
+
+
+@router.get("/scheduler/status")
+def get_scheduler_info():
+    return get_scheduler_status()
+
+
+@router.get("/scheduler/logs")
+def get_scheduler_logs(
+    limit: int = 20,
+    db: firestore.Client = Depends(get_db),
+):
+    docs = list(db.collection("scheduler_logs").order_by("created_at", direction=firestore.Query.DESCENDING).limit(limit).stream())
+    return {
+        "logs": [
+            {
+                "id": doc.id,
+                "job_id": doc.to_dict().get("job_id"),
+                "status": doc.to_dict().get("status"),
+                "message": doc.to_dict().get("message"),
+                "scheduled_at": doc.to_dict().get("scheduled_at"),
+                "created_at": doc.to_dict().get("created_at"),
+            }
+            for doc in docs
+        ]
+    }
+
+
+@router.get("/database/health")
+def database_health(db: firestore.Client = Depends(get_db)):
+    return get_database_health(db)

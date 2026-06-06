@@ -1,0 +1,85 @@
+"""
+app/config.py
+─────────────────────────────────────────────────────────────────────
+Centralised settings loaded from the .env file via pydantic-settings.
+"""
+
+from functools import lru_cache
+from typing import Literal
+
+from pydantic import field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    # ── Application ────────────────────────────────────────────────
+    app_name: str = "News Automation API"
+    app_env: Literal["development", "production"] = "development"
+    debug: bool = False
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+
+    log_path: str = "app.log"
+
+    # ── Firebase ───────────────────────────────────────────────────
+    firebase_project_id: str = ""
+    firebase_private_key: str = ""
+    firebase_client_email: str = ""
+
+    # ── Google Drive ───────────────────────────────────────────────
+    google_drive_folder_id: str = ""
+    google_drive_credentials_json: str = ""
+
+    # ── News Collection ────────────────────────────────────────────
+    enable_scheduler: bool = True
+    collection_interval_minutes: int = 15
+    max_articles_per_source: int = 20
+
+    # ── Translation ────────────────────────────────────────────────
+    translation_provider: Literal["google_free", "deepl", "openai"] = "google_free"
+    deepl_api_key: str = ""
+
+    # ── AI Processing & Summarisation ──────────────────────────────
+    summarizer_provider: Literal["gemma", "openai", "local"] = "gemma"
+    openai_api_key: str = ""
+    openai_model: str = "gpt-4o-mini"
+
+    # Gemma specifics (can be Groq, Google, or local Ollama URL)
+    groq_api_key: str = ""
+    gemma_api_key: str = ""
+    gemma_api_base: str = (
+        "https://api.groq.com/openai/v1"  # Defaulting to Groq for fast Gemma
+    )
+    gemma_model: str = "llama-3.1-8b-instant"
+
+    summary_max_words: int = 80
+
+    # ── API ────────────────────────────────────────────────────────
+    api_host: str = "0.0.0.0"
+    api_port: int = 8000
+    api_key: str = ""
+    cors_origins: str = ""
+
+    # ── Derived helpers ────────────────────────────────────────────
+    @field_validator("log_level", mode="before")
+    @classmethod
+    def upper_log_level(cls, v: str) -> str:
+        return v.upper()
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
+
+
+settings: Settings = get_settings()
