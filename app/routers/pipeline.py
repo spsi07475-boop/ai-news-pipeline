@@ -23,7 +23,6 @@ from app.schemas import (
 )
 from app.services.pipeline import run_pipeline
 from app.services.publisher import approve_item, reject_item
-from app.routers.news import _get_sources_map
 from app.security import require_admin_api_key
 from app.services.firestore_utils import model_from_doc
 
@@ -34,6 +33,19 @@ router = APIRouter(
     tags=["Admin Dashboard"],
     dependencies=[Depends(require_admin_api_key)],
 )
+
+
+def _get_sources_map(db: firestore.Client) -> dict:
+    """Local helper: fetch sources from Firestore (admin only)."""
+    try:
+        sources = {}
+        docs = db.collection("news_sources").stream()
+        from app.models import NewsSource
+        for doc in docs:
+            sources[doc.id] = model_from_doc(NewsSource, doc)
+        return sources
+    except Exception:
+        return {}
 
 
 @router.get(
