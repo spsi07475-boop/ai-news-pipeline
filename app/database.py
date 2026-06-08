@@ -76,8 +76,8 @@ def init_db() -> None:
             
     try:
         if firebase_admin._apps:
-            _firestore_client = firestore.client(database_id="default")
-            logger.info("Firestore client initialized with database_id='default'.")
+            _firestore_client = firestore.client()
+            logger.info("Firestore client initialized with default database.")
     except Exception as e:
         logger.error(f"Failed to initialize Firestore client: {e}")
 
