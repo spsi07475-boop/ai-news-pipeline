@@ -68,8 +68,9 @@ def validate_startup() -> None:
         raise RuntimeError(err_msg)
 
     cors_origins = settings.cors_origin_list
+    logger.info("[STARTUP VALIDATION] CORS_ORIGINS configured: '%s' (parsed: %s)", settings.cors_origins, cors_origins)
     if not cors_origins or "*" in cors_origins:
-        err_msg = "Startup failed: CORS_ORIGINS must list explicit frontend origins in production"
+        err_msg = f"Startup failed: CORS_ORIGINS must list explicit frontend origins in production. Received: '{settings.cors_origins}'"
         logger.critical(err_msg)
         raise RuntimeError(err_msg)
     logger.info("[STARTUP VALIDATION] API protection and CORS: OK")
