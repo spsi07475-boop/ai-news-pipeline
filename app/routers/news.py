@@ -59,13 +59,14 @@ def list_published(
 ) -> PaginatedNews:
     query = db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).order_by("published_at", direction=firestore.Query.DESCENDING)
     
-    # Simple pagination by slicing (for prod we should use start_after)
     docs = list(query.stream())
-    total = len(docs)
+    all_items = [model_from_doc(NewsArticle, doc) for doc in docs]
+    all_items.sort(key=lambda x: (getattr(x, "priority", 4), -(x.published_at.timestamp() if x.published_at else 0)))
     
+    total = len(all_items)
     start = (page - 1) * page_size
     end = start + page_size
-    items = [model_from_doc(NewsArticle, doc) for doc in docs[start:end]]
+    items = all_items[start:end]
     
     sources = _get_sources_map(db)
 
@@ -84,11 +85,15 @@ def list_published(
 def get_homepage(db: firestore.Client = Depends(get_db)) -> dict:
     sources = _get_sources_map(db)
     
-    breaking_docs = db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).where(filter=firestore.FieldFilter("is_breaking", "==", True)).order_by("published_at", direction=firestore.Query.DESCENDING).limit(5).stream()
+    breaking_docs = db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).where(filter=firestore.FieldFilter("is_breaking", "==", True)).order_by("published_at", direction=firestore.Query.DESCENDING).limit(20).stream()
     breaking = [model_from_doc(NewsArticle, doc) for doc in breaking_docs]
+    breaking.sort(key=lambda x: (getattr(x, "priority", 4), -(x.published_at.timestamp() if x.published_at else 0)))
+    breaking = breaking[:5]
     
-    latest_docs = db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).where(filter=firestore.FieldFilter("is_breaking", "==", False)).order_by("published_at", direction=firestore.Query.DESCENDING).limit(10).stream()
+    latest_docs = db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).where(filter=firestore.FieldFilter("is_breaking", "==", False)).order_by("published_at", direction=firestore.Query.DESCENDING).limit(50).stream()
     latest = [model_from_doc(NewsArticle, doc) for doc in latest_docs]
+    latest.sort(key=lambda x: (getattr(x, "priority", 4), -(x.published_at.timestamp() if x.published_at else 0)))
+    latest = latest[:10]
 
     return {
         "breaking": [_to_summary(a, sources.get(a.source_id)) for a in breaking],
@@ -109,11 +114,13 @@ def list_breaking(
     query = db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).where(filter=firestore.FieldFilter("is_breaking", "==", True)).order_by("published_at", direction=firestore.Query.DESCENDING)
     
     docs = list(query.stream())
-    total = len(docs)
+    all_items = [model_from_doc(NewsArticle, doc) for doc in docs]
+    all_items.sort(key=lambda x: (getattr(x, "priority", 4), -(x.published_at.timestamp() if x.published_at else 0)))
     
+    total = len(all_items)
     start = (page - 1) * page_size
     end = start + page_size
-    items = [model_from_doc(NewsArticle, doc) for doc in docs[start:end]]
+    items = all_items[start:end]
     
     sources = _get_sources_map(db)
 
@@ -139,11 +146,13 @@ def list_category(
     query = db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).where(filter=firestore.FieldFilter("category", "==", category.title())).order_by("published_at", direction=firestore.Query.DESCENDING)
     
     docs = list(query.stream())
-    total = len(docs)
+    all_items = [model_from_doc(NewsArticle, doc) for doc in docs]
+    all_items.sort(key=lambda x: (getattr(x, "priority", 4), -(x.published_at.timestamp() if x.published_at else 0)))
     
+    total = len(all_items)
     start = (page - 1) * page_size
     end = start + page_size
-    items = [model_from_doc(NewsArticle, doc) for doc in docs[start:end]]
+    items = all_items[start:end]
     
     sources = _get_sources_map(db)
 
@@ -182,10 +191,12 @@ def search_news(
         ):
             matched_items.append(model_from_doc(NewsArticle, doc))
             
-    # Sort by published_at
+    # Sort by priority then published_at
     matched_items.sort(
-        key=lambda x: x.published_at or datetime.min.replace(tzinfo=timezone.utc),
-        reverse=True
+        key=lambda x: (
+            getattr(x, "priority", 4),
+            -(x.published_at.timestamp() if x.published_at else 0)
+        )
     )
     
     total = len(matched_items)

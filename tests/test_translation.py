@@ -52,7 +52,9 @@ def test_chunk_text_very_large_10k():
 
 
 @patch("httpx.post")
-def test_translate_google_free_post_and_retry(mock_post):
+def test_translate_google_free_post_and_retry(mock_post, monkeypatch):
+    from app.config import settings
+    monkeypatch.setattr(settings, "translation_provider", "google_free")
     # Mock successful response on 3rd attempt
     resp_mock_fail = MagicMock()
     resp_mock_fail.raise_for_status.side_effect = httpx.HTTPStatusError("Bad Request", request=MagicMock(), response=MagicMock())

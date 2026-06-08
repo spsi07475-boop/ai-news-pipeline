@@ -1,0 +1,26 @@
+services:
+  - type: web
+    name: ai-news-pipeline
+    env: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: DEBUG
+        value: false
+      - key: PYTHON_VERSION
+        value: 3.11.0
+      - key: API_KEY
+        generateValue: true
+      - key: CORS_ORIGINS
+        value: "*" # Change this to your frontend domain in production
+      - key: TRANSLATION_PROVIDER
+        value: google_free
+      # Required environment variables (to be set in the Render dashboard)
+      - key: FIREBASE_PROJECT_ID
+        sync: false
+      - key: FIREBASE_CLIENT_EMAIL
+        sync: false
+      - key: FIREBASE_PRIVATE_KEY
+        sync: false

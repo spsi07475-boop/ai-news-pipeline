@@ -5,9 +5,11 @@ End-to-end pipeline orchestrator using the new NewsArticle architecture.
 """
 
 import logging
+import re
 from datetime import datetime, timezone
 from threading import Lock
 import time
+import httpx
 
 from google.cloud import firestore
 
@@ -39,6 +41,26 @@ _run_lock = Lock()
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def find_fallback_image(title: str) -> str | None:
+    """Fetches a relevant fallback image from Wikipedia using the article title."""
+    if not title or title == "Untitled":
+        return None
+    try:
+        query = " ".join(re.findall(r'\w+', title)[:4])
+        url = f"https://en.wikipedia.org/w/api.php?action=query&format=json&prop=pageimages&pithumbsize=800&generator=search&gsrsearch={query}&gsrlimit=1"
+        resp = httpx.get(url, timeout=5.0)
+        resp.raise_for_status()
+        data = resp.json()
+        pages = data.get("query", {}).get("pages", {})
+        if pages:
+            page = list(pages.values())[0]
+            if "thumbnail" in page:
+                return page["thumbnail"]["source"]
+    except Exception as exc:
+        logger.warning("Failed to find fallback image for '%s': %s", title, exc)
+    return None
 
 
 def _fail_article(db: firestore.Client, article: NewsArticle, error: str) -> None:
@@ -87,7 +109,8 @@ def _process_article(db: firestore.Client, raw_dict: dict, stats: dict) -> None:
 
         fp = content_fingerprint(clean_content or clean_title or "")
         article.content_fingerprint = fp
-        if content_already_seen(db, fp, exclude_article_id=article.id):
+        empty_fp = content_fingerprint("")
+        if fp != empty_fp and content_already_seen(db, fp, exclude_article_id=article.id):
             stats["skipped_dedup"] = stats.get("skipped_dedup", 0) + 1
             article.status = ArticleStatus.REJECTED.value
             article.error_message = "Rejected: Duplicate content"
@@ -124,6 +147,20 @@ def _process_article(db: firestore.Client, raw_dict: dict, stats: dict) -> None:
         article.tags = tags if isinstance(tags, list) else []
         title_for_seo = article.title_en or article.raw_title
         
+        # Priority Logic
+        cat = article.category or ""
+        if cat in ["Local Mangalore News", "Local Udupi News"]:
+            article.priority = 1
+        elif cat in ["National Politics", "State Politics", "Politics"]:
+            article.priority = 2
+        elif cat in ["World", "International Affairs", "Geopolitics"]:
+            article.priority = 3
+        else:
+            article.priority = 4
+            
+        if not article.image_url:
+            article.image_url = find_fallback_image(title_for_seo)
+        
         # Determine breaking news
         is_breaking_cat = article.category == "Breaking News"
         is_breaking_detected = detect_breaking(title_for_seo, article.content_en or article.raw_content or "")
@@ -144,7 +181,6 @@ def _process_article(db: firestore.Client, raw_dict: dict, stats: dict) -> None:
             article.published_at = _utcnow()
             doc_ref.set(article.model_dump(exclude={"id"}))
             stats["auto_published"] = stats.get("auto_published", 0) + 1
-            logger.info("BREAKING NEWS auto-published: [%s] %s", article.category, title_for_seo[:80])
         else:
             article.status = ArticleStatus.PENDING_REVIEW.value
             doc_ref.set(article.model_dump(exclude={"id"}))
@@ -158,7 +194,15 @@ def _process_article(db: firestore.Client, raw_dict: dict, stats: dict) -> None:
             rq_ref.set(review_queue_item.model_dump(exclude={"id"}))
             
             stats["sent_to_review"] = stats.get("sent_to_review", 0) + 1
-            logger.info("Article queued for review: [%s] %s", article.category, title_for_seo[:80])
+
+        logger.info(
+            "Article processed: [%s] %s (Priority: %d, Created: %s, Published: %s)",
+            article.category,
+            title_for_seo[:80],
+            article.priority,
+            article.created_at.isoformat(),
+            article.published_at.isoformat() if article.published_at else "Pending"
+        )
 
     except Exception as exc:
         _fail_article(db, article, str(exc))

@@ -86,6 +86,7 @@ class NewsArticle(BaseModel):
     category: Optional[str] = None
     tags: List[str] = Field(default_factory=list)
     quality_score: float = 0.0
+    priority: int = 4
     
     image_url: Optional[str] = None
     author: Optional[str] = None

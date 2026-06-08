@@ -259,6 +259,8 @@ def db():
 
 @pytest.fixture
 def client(db, monkeypatch):
+    from app.config import settings
+    monkeypatch.setattr(settings, "api_key", "")
     app.dependency_overrides[get_db] = lambda: db
     monkeypatch.setattr(main_module, "get_firestore_client", lambda: db)
     with TestClient(app, raise_server_exceptions=False) as c:
