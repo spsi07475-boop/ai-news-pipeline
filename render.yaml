@@ -14,9 +14,13 @@ services:
       - key: API_KEY
         generateValue: true
       - key: CORS_ORIGINS
-        value: "*" # Change this to your frontend domain in production
+        value: "http://localhost:3000" # Change this to your frontend domain in production (wildcard * is blocked in production)
       - key: TRANSLATION_PROVIDER
         value: google_free
+      - key: SUMMARIZER_PROVIDER
+        value: local # Default to local to avoid requiring API keys on initial boot
+      - key: GROQ_API_KEY
+        sync: false
       # Required environment variables (to be set in the Render dashboard)
       - key: FIREBASE_PROJECT_ID
         sync: false

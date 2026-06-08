@@ -76,8 +76,8 @@ def init_db() -> None:
             
     try:
         if firebase_admin._apps:
-            _firestore_client = firestore.client()
-            logger.info("Firestore client initialized with default database.")
+            _firestore_client = firestore.client(database_id="default")
+            logger.info("Firestore client initialized with database_id='default'.")
     except Exception as e:
         logger.error(f"Failed to initialize Firestore client: {e}")
 
@@ -122,6 +122,11 @@ def check_firestore_connectivity() -> None:
             raise RuntimeError(
                 f"Permission denied accessing Firestore for project '{settings.firebase_project_id}'.\n"
                 "ACTION REQUIRED: Verify your FIREBASE_CLIENT_EMAIL matches the project and has Firestore access."
+            ) from exc
+        elif "quota" in err_str.lower() or "limit exceeded" in err_str.lower() or "resource_exhausted" in err_str.lower():
+            raise RuntimeError(
+                f"Firestore API quota exceeded for project '{settings.firebase_project_id}'.\n"
+                "ACTION REQUIRED: Enable billing in the Firebase Console or wait for the daily quota to reset."
             ) from exc
         elif "project" in err_str.lower() and ("not found" in err_str.lower() or "invalid" in err_str.lower()):
             raise RuntimeError(
