@@ -28,9 +28,29 @@ def validate_firebase_credentials() -> None:
     client_email = settings.firebase_client_email
     private_key = settings.firebase_private_key
     
-    logger.info(f"FIREBASE_PROJECT_ID configured: {bool(project_id)}")
-    logger.info(f"FIREBASE_CLIENT_EMAIL configured: {bool(client_email)}")
-    logger.info(f"FIREBASE_PRIVATE_KEY configured: {bool(private_key)}")
+    logger.info(f"FIREBASE_PROJECT_ID configured: {bool(project_id)} (value: '{project_id}')")
+    if client_email:
+        parts = client_email.split("@")
+        masked_email = f"{parts[0][:3]}...@{parts[1]}" if len(parts) > 1 else "invalid-email"
+        logger.info(f"FIREBASE_CLIENT_EMAIL configured: True (value: '{masked_email}')")
+    else:
+        logger.info("FIREBASE_CLIENT_EMAIL configured: False")
+        
+    if private_key:
+        clean_key = private_key.replace("\\n", "\n").strip("'\"").strip()
+        has_begin = "BEGIN PRIVATE KEY" in clean_key
+        has_end = "END PRIVATE KEY" in clean_key
+        key_len = len(clean_key)
+        
+        payload = clean_key.replace("-----BEGIN PRIVATE KEY-----", "").replace("-----END PRIVATE KEY-----", "").strip()
+        payload = payload.replace("\n", "").replace("\r", "")
+        masked_payload = f"{payload[:15]}...{payload[-15:]}" if len(payload) > 30 else "too-short"
+        
+        logger.info(
+            f"FIREBASE_PRIVATE_KEY configured: True (len={key_len}, BEGIN={has_begin}, END={has_end}, snippet='{masked_payload}')"
+        )
+    else:
+        logger.info("FIREBASE_PRIVATE_KEY configured: False")
 
     if not project_id or not client_email or not private_key:
         missing = []
