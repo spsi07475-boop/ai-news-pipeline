@@ -143,7 +143,28 @@ def list_category(
     page_size: int = Query(default=20, ge=1, le=100),
     db: firestore.Client = Depends(get_db),
 ) -> PaginatedNews:
-    query = db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).where(filter=firestore.FieldFilter("category", "==", category.title())).order_by("published_at", direction=firestore.Query.DESCENDING)
+    cat_param = category.strip().lower()
+    
+    # Map common category shorthand keys to allowed database categories
+    cat_mapping = {
+        "politics": "Politics",
+        "world": "World",
+        "karnataka": "Local Karnataka News",
+        "udupi": "Local Udupi News",
+        "mangalore": "Local Mangalore News",
+        "mangaluru": "Local Mangalore News",
+        "technology": "Technology",
+        "health": "Health",
+        "sports": "Sports",
+        "business": "Business",
+        "education": "Education",
+        "entertainment": "Entertainment",
+        "general": "General",
+        "breaking": "Breaking News",
+    }
+    
+    target_category = cat_mapping.get(cat_param) or category.title()
+    query = db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).where(filter=firestore.FieldFilter("category", "==", target_category)).order_by("published_at", direction=firestore.Query.DESCENDING)
     
     docs = list(query.stream())
     all_items = [model_from_doc(NewsArticle, doc) for doc in docs]
