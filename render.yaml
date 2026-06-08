@@ -14,7 +14,7 @@ services:
       - key: API_KEY
         generateValue: true
       - key: CORS_ORIGINS
-        value: "http://localhost:3000" # Change this to your frontend domain in production (wildcard * is blocked in production)
+        value: "https://samayapatrika.com,https://www.samayapatrika.com,http://localhost:3000" # Change this to your frontend domain in production (wildcard * is blocked in production)
       - key: TRANSLATION_PROVIDER
         value: google_free
       - key: SUMMARIZER_PROVIDER
