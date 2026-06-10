@@ -34,6 +34,7 @@ from app.services.summarizer import process_ai_enrichment
 from app.services.seo import build_seo_metadata, detect_breaking
 from app.services.translator import translate_article, TranslationError
 from app.services.monitoring import log_execution_time
+from app.services.wordpress import publish_article_to_wordpress
 
 logger = logging.getLogger(__name__)
 _run_lock = Lock()
@@ -175,25 +176,18 @@ def _process_article(db: firestore.Client, raw_dict: dict, stats: dict) -> None:
 
         stats["categorized"] = stats.get("categorized", 0) + 1
 
-        # Breaking News Workflow bypasses review queue
-        if article.is_breaking:
-            article.status = ArticleStatus.PUBLISHED.value
-            article.published_at = _utcnow()
-            doc_ref.set(article.model_dump(exclude={"id"}))
-            stats["auto_published"] = stats.get("auto_published", 0) + 1
+        # All articles are automatically published to WordPress
+        article.status = ArticleStatus.PUBLISHED.value
+        article.published_at = _utcnow()
+        doc_ref.set(article.model_dump(exclude={"id"}))
+        stats["auto_published"] = stats.get("auto_published", 0) + 1
+        
+        # Publish to WordPress
+        wp_url = publish_article_to_wordpress(article)
+        if wp_url:
+            logger.info(f"Article successfully auto-published to WordPress: {wp_url}")
         else:
-            article.status = ArticleStatus.PENDING_REVIEW.value
-            doc_ref.set(article.model_dump(exclude={"id"}))
-            
-            rq_ref = db.collection("review_queue").document()
-            review_queue_item = ReviewQueue(
-                id=rq_ref.id,
-                article_id=article.id,
-                status=ReviewStatus.PENDING.value
-            )
-            rq_ref.set(review_queue_item.model_dump(exclude={"id"}))
-            
-            stats["sent_to_review"] = stats.get("sent_to_review", 0) + 1
+            logger.warning("Failed to publish to WordPress, but article is marked as PUBLISHED in DB.")
 
         logger.info(
             "Article processed: [%s] %s (Priority: %d, Created: %s, Published: %s)",

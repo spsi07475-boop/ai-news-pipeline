@@ -66,6 +66,11 @@ class Settings(BaseSettings):
     api_key: str = ""
     cors_origins: str = ""
 
+    # ── WordPress Integration ──────────────────────────────────────
+    wp_url: str = ""
+    wp_username: str = ""
+    wp_app_password: str = ""
+
     # ── Derived helpers ────────────────────────────────────────────
     @field_validator("log_level", mode="before")
     @classmethod

@@ -12,6 +12,7 @@ from google.cloud import firestore
 from app.models import ArticleStatus, NewsArticle, ReviewQueue, ReviewStatus
 from app.services.seo import build_seo_metadata
 from app.services.firestore_utils import model_from_doc
+from app.services.wordpress import publish_article_to_wordpress
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +64,12 @@ def approve_item(
 
     db.collection("news_articles").document(article.id).set(article.model_dump(exclude={"id"}))
 
-    logger.info("Published article %s (slug: %s).", article.id, article.slug)
+    wp_url = publish_article_to_wordpress(article)
+    if wp_url:
+        logger.info("Published article %s to WordPress (slug: %s, url: %s).", article.id, article.slug, wp_url)
+    else:
+        logger.info("Published article %s locally (slug: %s). WordPress publish skipped or failed.", article.id, article.slug)
+
     return article
 
 
