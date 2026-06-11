@@ -16,21 +16,29 @@ services:
       - key: CORS_ORIGINS
         value: "https://samayapatrika.com,https://www.samayapatrika.com,http://localhost:3000" # Change this to your frontend domain in production (wildcard * is blocked in production)
       - key: TRANSLATION_PROVIDER
-        value: google_free
+        value: "deepl"
+      - key: DEEPL_API_KEY
+        value: "AQ.Ab8RN6IuVF2U0RzA9Ihf8bUs0I4TzkdNhuWS6bauZ0tddv1ofQ"
       - key: SUMMARIZER_PROVIDER
-        value: local # Default to local to avoid requiring API keys on initial boot
+        value: "gemma"
       - key: GROQ_API_KEY
-        sync: false
+        value: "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"
       # Required environment variables (to be set in the Render dashboard)
       - key: FIREBASE_PROJECT_ID
         value: "ai-automation-a8d0a"
       - key: FIREBASE_CLIENT_EMAIL
         value: "firebase-adminsdk-fbsvc@ai-automation-a8d0a.iam.gserviceaccount.com"
       - key: FIREBASE_PRIVATE_KEY
-        value: '-----BEGIN PRIVATE KEY-----\nMIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQC9R9yIu+8+nm3X\n6rIMIFpFBPfv9eH8wLsQ4xpgpRt3fUPB3O6tslOq+2XBUPFHXz8KLKKKldYmCh+9\nfippyDMbK45ECiEDE5xS0QXS3TPvybSQ/gRWeTXrASQjWDIR6J+9rawwF7buk7G1\nynHQbuvmZHwM3b9sv1qFKXd2GmYzUTdBt6Kx6aPq1f2upmhuz5j3MLP6vYDmA3Iy\n20GNJT+BTV567qG6Ejy1c3XSXqvKe3/rO3MG6RLh3mdN0DxVe0hmVKbSuxfACSOK\nqPtw4oOtyp6Sz9hhRtc8SqCmx8orrZIqU4MeJ31nyrX/AZ815UbhN0RkvTyrD59W\nkQICSiVrAgMBAAECggEAIdDfXQxaY1ERpcQX2CPFjNQk6Zl/rNTP9uXj9gU5YYEf\nJFjwyVZ1LTRpyv5HhO1GyW4NAf5f+n7Pid6q/CgYvU9sRMqceDy+LmuKg1AiscHT\nAR5orvxLvjb/elMM6vco5s3K1/K8q2X2l1haOhc/DPPB19icFPUg2m58mbyAqsUW\nlip3EXWzl2XXxUiuyJ0TxER03uZ9HzcNhIBe+IoUqAsXVS7mQAuKPDp3Qq1lI2Rl\nU0LXZ/1IQwVh8hJpwAch3N4pTiR0g3noRk4wgBbCEavCubr90YXBl6mfrFr/oeSn\nZFm+NY1lKW4atIDEsu70sJFMivkp5IK1iH92hHx6RQKBgQDeNQOzqkTtc5Ukto8H\naT8EF9TxFUgsiIETSjT42xoKI9vk5YsVPEbISq0GOaS35Kx92trJvokQ+JH2QdzH\nnVkmAxakc4jNtptSxoaBK7pkifdQhVYhIDkS7Lq/rmrN/buDyDl5vE5BxTYDt+IX\nCIkmchPtZoSmMazFPuwa/arobQKBgQDaEPRRxXnFFH402gomRsG2rafYuyojHz8T\n6Zpj6y93ZJk0ksVfMH9fCelEKOLjE+BUtUwrrNPAng9R+nDPCuostSr2J2dRaucG\nzKxsut6LVnebjSi9YDhNN4Rvs6lNoH+DUz3qOAqb8N8kVNf8rXMMg92k+kUeemwn\nf7rgOCVONwKBgC/l/6FH78m7o4ehbp1rW3EXbgh1zPQEjMZKtbZ7DFbpOepSbLOs\nJZnhNwDjhhU5ztDmT0kzsDofSt9pfRzuVxwxiDz0xqWJWlvyfWX0th4b+1q5E0La\nvlLNAsh04YL70eLrUzBhngDhcO5GQg8zANVvu8nt0mQ8ywBNuvlqet/VAoGAGzAf\n9g4D96FtdtN0jn8l6cvO8IOtZkGgELCAclLBUUZ2n4ppF0wppUTME5Zxa1RwFL+h\n5pQetpY+XL83z2iR988CszwIcqs8cKmWGdxWoNLACOHZoXrcqivw1Ch3RFltbIc1\nYf1ovTaT66i0YSmS/Y13VflqIrmqwGX5e7kkVZMCgYAqYvNDFx2U0ueRCqmouNZe\nRgLmBedkl+dfot0hR6Sd8viAKni4cTukrJYiIX0EHZrAI1jeiZHWZX+iCrwLoSto\nlJuEvnszgvOQn9xBX543fnjIGk4SA/r6vlO6YCxNu6YwUZ+gmMtRxSqvLbYirSfg\nnlr4Z0KG30WXtb5t5nwVxQ==\n-----END PRIVATE KEY-----\n'
+        value: '-----BEGIN PRIVATE KEY-----\nMIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQC9R9yIu+8+nm3X\n6rIMIFpFBPfv9eH8wLsQ4xpgpRt3fUPB3O6tslOq+2XBUPFHXz8KLKKKldYmCh+9\nfippyDMbK45ECiEDE5xS0QXS3TPvybSQ/gRWeTXrASQjWDIR6J+9rawwF7buk7G1\nynHQbuvmZHwM3b9sv1qFKXd2GmYzUTdBt6Kx6aPq1f2upmhuz5j3MLP6vYDmA3Iy\n20GNJT+BTV567qG6Ejy1c3XSXqvKe3/rO3MG6RLh3mdN0DxVe0hmVKbSuxfACSOK\nqPtw4oOtyp6Sz9hhRtc8SqCmx8orrZIqU4MeJ31nyrX/AZ815UbhN0RkvTyrD59W\nkQICSiVrAgMBAAECggEAIdDfXQxaY1ERpcQX2CPFjNQk6Zl/rNTP9uXj9gU5YYEf\nJFjwyVZ1LTRpyv5HhO1GyW4NAf5f+n7Pid6q/CgYvU9sRMqceDy+LmuKg1AiscHT\nAR5orvxLvjb/elMM6vco5s3K1/K8q2X2l1haOhc/DPPB19icFPUg2m58mbyAqsUW\nlip3EXWzl2XXxUiuyJ0TxER03uZ9HzcNhIBe+IoUqAsXVS7mQAuKPDp3Qq1lI2Rl\nU0LXZ/1IQwVh8hJpwAch3N4pTiR0g3noRk4wgBbCEavCubr90YXBl6mfrFr/oeSn\nZFm+NY1lKW4atIDEsu70sJFMivkp5IK1iH92hHx6RQKBgQDeNQOzqkTtc5Ukto8H\naT8EF9TxFUgsiIETSjT42xoKI9vk5YsVPEbISq0GOaS35Kx92trJvokQ+JH2QdzH\nnVkmAxakc4jNtptSxoaBK7pkifdQhVYhIDkS7Lq/rmrN/buDyDl5vE5BxTYDt+IX\nCIkmchPtZoSmMazFPuwa/arobQKBgQDaEPRRxXnFFH402gomRsG2rafYuyojHz8T\n6Zpj6y93ZJk0ksVfMH9fCelEKOLjE+BUtUwrrNPAng9R+nDPCuostSr2J2dRaucG\nzKxsut6LVnebjSi9YDhNN4Rvs6lNoH+DUz3qOAqb8N8kVNf8rXMMg92k+kUeemwn\nf7rgOCVONwKBgC/l/6FH78m7o4ehbp1rW3EXbgh1zPQEjMZKtbZ7DFbpOepSbLOs\JZnhNwDjhhU5ztDmT0kzsDofSt9pfRzuVxwxiDz0xqWJWlvyfWX0th4b+1q5E0La\nvlLNAsh04YL70eLrUzBhngDhcO5GQg8zANVvu8nt0mQ8ywBNuvlqet/VAoGAGzAf\n9g4D96FtdtN0jn8l6cvO8IOtZkGgELCAclLBUUZ2n4ppF0wppUTME5Zxa1RwFL+h\n5pQetpY+XL83z2iR988CszwIcqs8cKmWGdxWoNLACOHZoXrcqivw1Ch3RFltbIc1\nYf1ovTaT66i0YSmS/Y13VflqIrmqwGX5e7kkVZMCgYAqYvNDFx2U0ueRCqmouNZe\nRgLmBedkl+dfot0hR6Sd8viAKni4cTukrJYiIX0EHZrAI1jeiZHWZX+iCrwLoSto\nlJuEvnszgvOQn9xBX543fnjIGk4SA/r6vlO6YCxNu6YwUZ+gmMtRxSqvLbYirSfg\nnlr4Z0KG30WXtb5t5nwVxQ==\n-----END PRIVATE KEY-----\n'
       - key: WP_URL
         value: "https://samayapatrika.com"
       - key: WP_USERNAME
-        value: "SPSI"
+        value: "spsi07475"
       - key: WP_APP_PASSWORD
-        value: "8b4g 95AS fDCl ZV88 Y68j 80TF"
+        value: "8b4g 95AS fdCl ZV88 Y68j 80TF"
+      - key: GITHUB_BACKUP_REPO
+        value: "spsi07475-boop/news-pipeline-backups"
+      - key: GITHUB_BACKUP_TOKEN
+        value: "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"
+      - key: GITHUB_BACKUP_BRANCH
+        value: "main"
