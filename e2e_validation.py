@@ -3,8 +3,11 @@ import sys
 import logging
 import json
 from google.cloud import firestore
+from dotenv import load_dotenv
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+
+load_dotenv()
 
 from app.database import get_firestore_client
 from app.main import app

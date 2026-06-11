@@ -15,7 +15,7 @@ from app.database import get_firestore_client
 from app.models import SchedulerLog
 from app.services.maintenance import cleanup_old_records
 from app.services.pipeline import run_pipeline
-from app.services.backup import backup_firestore_to_drive
+from app.services.backup import backup_firestore_to_drive, backup_firestore_to_github
 from app.services.firestore_utils import model_from_doc
 
 logger = logging.getLogger(__name__)
@@ -142,7 +142,12 @@ def _scheduled_backup() -> None:
     logger.info("Scheduled backup starting...")
     _log_scheduler_event("database_backup", "started", "Scheduled backup started")
     try:
-        backup_firestore_to_drive()
+        if settings.github_backup_repo and settings.github_backup_token:
+            backup_firestore_to_github()
+        elif settings.google_drive_folder_id and settings.google_drive_credentials_json:
+            backup_firestore_to_drive()
+        else:
+            raise ValueError("No backup provider configured.")
         _log_scheduler_event("database_backup", "success", "Backup completed successfully")
     except Exception as exc:
         _log_scheduler_event("database_backup", "failed", str(exc))
@@ -213,7 +218,10 @@ def start_scheduler() -> None:
         id="database_cleanup",
         replace_existing=True,
     )
-    if settings.google_drive_folder_id and settings.google_drive_credentials_json:
+    has_drive_backup = bool(settings.google_drive_folder_id and settings.google_drive_credentials_json)
+    has_github_backup = bool(settings.github_backup_repo and settings.github_backup_token)
+    
+    if has_drive_backup or has_github_backup:
         scheduler.add_job(
             _scheduled_backup,
             trigger="interval",
@@ -222,7 +230,7 @@ def start_scheduler() -> None:
             replace_existing=True,
         )
     else:
-        logger.info("Google Drive backup job skipped because Drive settings are incomplete.")
+        logger.info("Database backup job skipped because backup settings are incomplete.")
     
     if not scheduler.running:
         scheduler.start()

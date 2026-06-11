@@ -36,6 +36,11 @@ class Settings(BaseSettings):
     google_drive_folder_id: str = ""
     google_drive_credentials_json: str = ""
 
+    # ── GitHub Backups ─────────────────────────────────────────────
+    github_backup_repo: str = ""
+    github_backup_token: str = ""
+    github_backup_branch: str = "main"
+
     # ── News Collection ────────────────────────────────────────────
     enable_scheduler: bool = True
     collection_interval_minutes: int = 15
