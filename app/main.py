@@ -10,8 +10,9 @@ import sys
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator
 
-from fastapi import FastAPI, Request, status, HTTPException
+from fastapi import FastAPI, Request, status, HTTPException, Security, Depends
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.security import APIKeyHeader
 from fastapi.responses import JSONResponse
 import httpx
 
@@ -137,7 +138,15 @@ def health_check() -> HealthResponse:
     return HealthResponse(status=status_str, db_ok=db_ok)
 
 
-@app.post("/test-wordpress", tags=["Test"])
+api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
+
+def verify_api_key(api_key: str = Security(api_key_header)) -> str:
+    if settings.api_key and api_key != settings.api_key:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid API Key")
+    return api_key
+
+
+@app.post("/test-wordpress", tags=["Test"], dependencies=[Depends(verify_api_key)])
 def test_wordpress() -> dict:
     """Test endpoint to verify WordPress publishing is working."""
     if not settings.wp_url:
