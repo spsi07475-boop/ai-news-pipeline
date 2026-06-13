@@ -18,3 +18,4 @@ ENV/
 google-credentials*.json
 service-account*.json
 secrets/
+precise-crowbar*.json
