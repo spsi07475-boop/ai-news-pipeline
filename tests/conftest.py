@@ -266,22 +266,3 @@ def client(db, monkeypatch):
     with TestClient(app, raise_server_exceptions=False) as c:
         yield c
     app.dependency_overrides.clear()
-
-
-@pytest.fixture(autouse=True)
-def mock_wordpress_publishing(monkeypatch):
-    """Automatically mock WordPress publishing service during all tests to prevent polluting live site."""
-    import app.services.publisher
-    import app.services.wordpress
-    import app.main
-    
-    monkeypatch.setattr(app.services.publisher, "publish_article_to_wordpress", lambda *args, **kwargs: "https://mock-wordpress.com/post/123")
-    monkeypatch.setattr(app.services.wordpress, "publish_article_to_wordpress", lambda *args, **kwargs: "https://mock-wordpress.com/post/123")
-    monkeypatch.setattr(app.main, "publish_article_to_wordpress", lambda *args, **kwargs: "https://mock-wordpress.com/post/123")
-    
-    try:
-        import app.services.pipeline
-        monkeypatch.setattr(app.services.pipeline, "publish_article_to_wordpress", lambda *args, **kwargs: "https://mock-wordpress.com/post/123")
-    except ImportError:
-        pass
-

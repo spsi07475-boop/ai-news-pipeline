@@ -128,6 +128,38 @@ def test_search_matches_raw_title_when_title_en_missing(client, db):
     assert "Fallback Meteor Story" in titles
 
 
+def test_public_news_handles_legacy_firestore_article_shapes(client, db):
+    source = _source(db)
+    db.collection("news_articles").document("legacy-article").set(
+        {
+            "source_id": 1,
+            "url_hash": "legacy-shape-hash",
+            "original_url": "https://audit.test/legacy-shape",
+            "raw_title": "Legacy Shape Story",
+            "title_en": "Legacy Shape Story",
+            "summary": "Legacy summary",
+            "category": "Technology",
+            "tags": '["ai", "legacy"]',
+            "status": ArticleStatus.PUBLISHED.value,
+            "slug": "legacy-shape-story",
+            "published_at": datetime.now(timezone.utc),
+            "is_breaking": False,
+        }
+    )
+
+    list_response = client.get("/api/v1/news/")
+    search_response = client.get("/api/v1/news/search?q=Legacy")
+
+    assert list_response.status_code == 200
+    assert search_response.status_code == 200
+    items = {item["slug"]: item for item in list_response.json()["items"]}
+    assert items["legacy-shape-story"]["tags"] == ["ai", "legacy"]
+    assert any(
+        item["slug"] == "legacy-shape-story"
+        for item in search_response.json()["items"]
+    )
+
+
 def test_failed_articles_do_not_block_content_dedup(db):
     from app.services.dedup import content_already_seen, content_fingerprint
 

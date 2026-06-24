@@ -67,6 +67,58 @@ Admin endpoints accept the admin key through either:
 Keep all service-account JSON and provider keys outside the repository. Use
 environment variables or your deployment platform's secret manager.
 
+## Render Deployment
+
+The included `render.yaml` is ready for a Render web service. It keeps normal
+deployment settings in source control and marks private values as
+Render-managed secrets.
+
+Before the first deploy, fill these Render environment variables:
+
+- `FIREBASE_PROJECT_ID`
+- `FIREBASE_CLIENT_EMAIL`
+- `FIREBASE_PRIVATE_KEY`
+- `DEEPL_API_KEY` when `TRANSLATION_PROVIDER=deepl`
+- `GROQ_API_KEY` when `SUMMARIZER_PROVIDER=gemma`
+
+
+Render should expose the API over HTTPS. After deployment, verify:
+
+```text
+https://<your-render-service>.onrender.com/health
+https://<your-render-service>.onrender.com/api/v1/news/
+```
+
+Public news endpoints do not require `API_KEY`. Admin endpoints do require it.
+
+## APK App Integration
+
+Use your Render HTTPS URL as the APK base URL:
+
+```text
+https://<your-render-service>.onrender.com
+```
+
+Recommended app calls:
+
+```text
+GET /api/v1/news/homepage
+GET /api/v1/news/?page=1&page_size=20
+GET /api/v1/news/breaking?page=1&page_size=20
+GET /api/v1/news/category/technology?page=1&page_size=20
+GET /api/v1/news/search?q=keyword&page=1&page_size=20
+GET /api/v1/news/article/{slug}
+```
+
+Every successful public response is JSON. The list responses include `total`,
+`page`, `page_size`, and `items`. Each article item includes `id`, `slug`,
+`title`, `summary`, `category`, `tags`, `image_url`, `is_breaking`,
+`source_name`, `source_domain`, `original_url`, and `published_at`.
+
+For Android, set the app to call HTTPS URLs and do not send the admin
+`API_KEY` from the APK. Keep that key only for your private dashboard/admin
+tools.
+
 ## API Endpoints
 
 ### Public News API (`/api/v1/news`)

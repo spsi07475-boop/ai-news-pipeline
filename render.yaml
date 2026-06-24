@@ -2,43 +2,58 @@ services:
   - type: web
     name: ai-news-pipeline
     env: python
+    plan: starter
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
     envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.0
       - key: APP_ENV
         value: production
       - key: DEBUG
         value: false
-      - key: PYTHON_VERSION
-        value: 3.11.0
+      - key: LOG_LEVEL
+        value: INFO
+      - key: LOG_PATH
+        value: app.log
+      - key: ENABLE_SCHEDULER
+        value: true
+      - key: COLLECTION_INTERVAL_MINUTES
+        value: 30
+      - key: MAX_ARTICLES_PER_SOURCE
+        value: 20
+      - key: CORS_ORIGINS
+        value: "http://localhost:3000"
+      - key: TRANSLATION_PROVIDER
+        value: deepl
+      - key: SUMMARIZER_PROVIDER
+        value: gemma
+      - key: GEMMA_API_BASE
+        value: https://api.groq.com/openai/v1
+      - key: GEMMA_MODEL
+        value: llama-3.1-8b-instant
+      - key: SUMMARY_MAX_WORDS
+        value: 80
+      - key: GITHUB_BACKUP_BRANCH
+        value: main
       - key: API_KEY
         generateValue: true
-      - key: CORS_ORIGINS
-        value: "https://samayapatrika.com,https://www.samayapatrika.com,http://localhost:3000" # Change this to your frontend domain in production (wildcard * is blocked in production)
-      - key: TRANSLATION_PROVIDER
-        value: "deepl"
-      - key: DEEPL_API_KEY
-        sync: false
-      - key: SUMMARIZER_PROVIDER
-        value: "gemma"
-      - key: GROQ_API_KEY
-        sync: false
-      # Required environment variables (to be set in the Render dashboard)
       - key: FIREBASE_PROJECT_ID
         sync: false
       - key: FIREBASE_CLIENT_EMAIL
         sync: false
       - key: FIREBASE_PRIVATE_KEY
         sync: false
-      - key: WP_URL
-        value: "https://samayapatrika.com"
-      - key: WP_USERNAME
+      - key: DEEPL_API_KEY
         sync: false
-      - key: WP_APP_PASSWORD
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GOOGLE_DRIVE_FOLDER_ID
+        sync: false
+      - key: GOOGLE_DRIVE_CREDENTIALS_JSON
         sync: false
       - key: GITHUB_BACKUP_REPO
         sync: false
       - key: GITHUB_BACKUP_TOKEN
         sync: false
-      - key: GITHUB_BACKUP_BRANCH
-        value: "main"

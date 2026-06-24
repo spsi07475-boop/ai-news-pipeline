@@ -5,9 +5,13 @@ Admin endpoints for monitoring pipeline health, source metrics, and scheduling u
 """
 
 import logging
+import httpx
+import base64
+import json
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from google.cloud import firestore
+from app.config import settings
 
 from app.database import get_db
 from app.models import NewsSource, PipelineRun, RunStatus, SchedulerLog
@@ -206,3 +210,67 @@ def get_scheduler_logs(
 @router.get("/database/health")
 def database_health(db: firestore.Client = Depends(get_db)):
     return get_database_health(db)
+
+
+@router.get("/backups")
+def list_backups():
+    if not settings.github_backup_repo or not settings.github_backup_token:
+        raise HTTPException(status_code=500, detail="GitHub backup settings not configured.")
+        
+    url = f"https://api.github.com/repos/{settings.github_backup_repo}/contents/backups"
+    headers = {
+        "Authorization": f"Bearer {settings.github_backup_token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28"
+    }
+    
+    resp = httpx.get(url, headers=headers)
+    if resp.status_code == 404:
+        return {"backups": []}
+    
+    if resp.status_code != 200:
+        raise HTTPException(status_code=resp.status_code, detail=f"Failed to fetch backups from GitHub: {resp.text}")
+        
+    data = resp.json()
+    if not isinstance(data, list):
+        data = [data]
+        
+    backups = []
+    for item in data:
+        if item.get("type") == "file" and item.get("name").endswith(".json"):
+            backups.append({
+                "name": item.get("name"),
+                "size": item.get("size"),
+                "download_url": item.get("download_url"),
+                "html_url": item.get("html_url")
+            })
+            
+    return {"backups": sorted(backups, key=lambda x: x["name"], reverse=True)}
+
+
+@router.get("/backups/{filename}")
+def get_backup(filename: str):
+    if not settings.github_backup_repo or not settings.github_backup_token:
+        raise HTTPException(status_code=500, detail="GitHub backup settings not configured.")
+        
+    url = f"https://api.github.com/repos/{settings.github_backup_repo}/contents/backups/{filename}"
+    headers = {
+        "Authorization": f"Bearer {settings.github_backup_token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28"
+    }
+    
+    resp = httpx.get(url, headers=headers)
+    if resp.status_code == 404:
+        raise HTTPException(status_code=404, detail="Backup not found")
+        
+    if resp.status_code != 200:
+        raise HTTPException(status_code=resp.status_code, detail=f"Failed to fetch backup from GitHub: {resp.text}")
+        
+    data = resp.json()
+    content_b64 = data.get("content", "")
+    try:
+        content = base64.b64decode(content_b64).decode('utf-8')
+        return json.loads(content)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to decode backup content: {e}")
