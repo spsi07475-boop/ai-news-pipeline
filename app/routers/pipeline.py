@@ -174,22 +174,31 @@ def trigger_pipeline(
 ) -> PipelineTriggerResponse:
     # Check if we are running in Mock Database Mode to return instantly.
     # This prevents hitting Groq rate limits or Google Translate captchas during local validation.
-    from app.database import MockFirestoreClient
+    from app.database import MockFirestoreClient, get_database_runtime_status
     if isinstance(db, MockFirestoreClient):
         from app.models import RunStatus
         from datetime import datetime, timezone
         mock_run_id = "mock-run-123"
+        runtime = get_database_runtime_status()
+        warning = (
+            "Real Firestore is unavailable, so this refresh only touched local mock data. "
+            "Enable billing or wait for the Firestore quota reset before expecting live app updates."
+        )
+        if runtime.get("last_error"):
+            warning = f"{warning} Last Firestore error: {runtime['last_error']}"
         db.collection("pipeline_runs").document(mock_run_id).set({
             "started_at": datetime.now(timezone.utc),
             "finished_at": datetime.now(timezone.utc),
             "status": RunStatus.SUCCESS.value,
             "triggered_by": "api",
-            "stats": {"source_stats": {}}
+            "stats": {"source_stats": {}, "mock_mode": True, "warning": warning}
         })
         return PipelineTriggerResponse(
             run_id=mock_run_id,
-            message="Pipeline has been triggered synchronously (Mock Mode)",
+            message="Pipeline refresh ran in local mock mode only.",
             triggered_by="api",
+            mock_mode=True,
+            warning=warning,
         )
 
     run = run_pipeline(db, triggered_by="api")

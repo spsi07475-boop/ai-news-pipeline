@@ -18,6 +18,8 @@ class HealthResponse(BaseModel):
     status: str
     db_ok: bool
     version: str = "2.0.0"
+    db_mode: str = "unknown"
+    warning: Optional[str] = None
 
 
 class NewsSourceResponse(BaseModel):
@@ -159,6 +161,8 @@ class PipelineTriggerResponse(BaseModel):
     run_id: str
     message: str
     triggered_by: str
+    mock_mode: bool = False
+    warning: Optional[str] = None
 
 
 class SourceStatsResponse(BaseModel):

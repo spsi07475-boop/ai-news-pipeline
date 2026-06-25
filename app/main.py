@@ -20,7 +20,7 @@ from app.config import settings
 from app.routers import news, pipeline, admin, notification
 from app.schemas import HealthResponse
 from app.services.scheduler import start_scheduler, shutdown_scheduler
-from app.database import get_firestore_client
+from app.database import MockFirestoreClient, get_database_runtime_status, get_firestore_client
 from app.services.startup import validate_startup
 from app.models import NewsArticle
 
@@ -116,16 +116,26 @@ app.include_router(notification.router, prefix="/api/v1/notifications")
 @app.get("/health", response_model=HealthResponse, tags=["Health"])
 def health_check() -> HealthResponse:
     db_ok = False
+    warning = None
     try:
         db = get_firestore_client()
-        list(db.collection("health_check").limit(1).stream())
-        db_ok = True
-    except Exception:
-        pass
+        if isinstance(db, MockFirestoreClient):
+            warning = "Using local mock database fallback; real Firestore is unavailable."
+        else:
+            list(db.collection("health_check").limit(1).stream())
+            db_ok = True
+    except Exception as exc:
+        warning = str(exc)
         
     status_str = "ok" if db_ok else "degraded"
-    
-    return HealthResponse(status=status_str, db_ok=db_ok)
+    runtime = get_database_runtime_status()
+
+    return HealthResponse(
+        status=status_str,
+        db_ok=db_ok,
+        db_mode=runtime["mode"],
+        warning=warning or runtime["last_error"],
+    )
 
 
 api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)

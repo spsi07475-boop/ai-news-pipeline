@@ -18,7 +18,10 @@ ENV/
 google-credentials*.json
 service-account*.json
 secrets/
+release-signing/
 precise-crowbar*.json
+*.apk
+*.apk.idsig
 
 # ── Mobile app (Samaya Patrika Android APK) ───────────────────────
 mobile/node_modules/

@@ -620,6 +620,8 @@ class MockFirestoreClient:
         return self
 
 _firestore_client = None
+_firestore_client_mode = "uninitialized"
+_firestore_last_error: str | None = None
 
 
 def validate_firebase_credentials() -> None:
@@ -671,7 +673,7 @@ def validate_firebase_credentials() -> None:
 
 def init_db() -> None:
     """Initialize Firebase Admin SDK and Firestore client."""
-    global _firestore_client
+    global _firestore_client, _firestore_client_mode, _firestore_last_error
     
     if not firebase_admin._apps:
         try:
@@ -702,6 +704,8 @@ def init_db() -> None:
     try:
         if firebase_admin._apps:
             _firestore_client = firestore.client(database_id="default")
+            _firestore_client_mode = "firestore"
+            _firestore_last_error = None
             logger.info("Firestore client initialized with database_id='default'.")
             
             if settings.app_env == "development":
@@ -710,16 +714,18 @@ def init_db() -> None:
                 logger.info("Real Firestore connectivity verified successfully.")
     except Exception as e:
         logger.error(f"Failed to initialize Firestore client: {e}")
+        _firestore_last_error = str(e)
         if settings.app_env == "development":
             logger.warning("Initializing Mock Firestore Client for local development fallback...")
             _firestore_client = MockFirestoreClient()
+            _firestore_client_mode = "mock"
         else:
             raise e
 
 
 def get_db() -> Generator[firestore.Client, None, None]:
     """FastAPI dependency that yields the Firestore client."""
-    global _firestore_client
+    global _firestore_client, _firestore_client_mode, _firestore_last_error
     if _firestore_client is None:
         init_db()
     if settings.app_env == "development" and not isinstance(_firestore_client, MockFirestoreClient):
@@ -727,13 +733,15 @@ def get_db() -> Generator[firestore.Client, None, None]:
             list(_firestore_client.collection("health_check").limit(1).stream())
         except Exception as e:
             logger.warning("Firestore query failed: %s. Falling back to Mock Firestore Client.", e)
+            _firestore_last_error = str(e)
             _firestore_client = MockFirestoreClient()
+            _firestore_client_mode = "mock"
     yield _firestore_client
 
 
 def get_firestore_client() -> firestore.Client:
     """Get the Firestore client directly for non-route usage."""
-    global _firestore_client
+    global _firestore_client, _firestore_client_mode, _firestore_last_error
     if _firestore_client is None:
         init_db()
     if settings.app_env == "development" and not isinstance(_firestore_client, MockFirestoreClient):
@@ -741,8 +749,19 @@ def get_firestore_client() -> firestore.Client:
             list(_firestore_client.collection("health_check").limit(1).stream())
         except Exception as e:
             logger.warning("Firestore query failed: %s. Falling back to Mock Firestore Client.", e)
+            _firestore_last_error = str(e)
             _firestore_client = MockFirestoreClient()
+            _firestore_client_mode = "mock"
     return _firestore_client
+
+
+def get_database_runtime_status() -> dict:
+    """Return lightweight runtime DB status for health/admin UI diagnostics."""
+    return {
+        "mode": _firestore_client_mode,
+        "using_mock": isinstance(_firestore_client, MockFirestoreClient),
+        "last_error": _firestore_last_error,
+    }
 
 
 def check_firestore_connectivity() -> None:

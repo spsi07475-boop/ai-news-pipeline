@@ -211,14 +211,23 @@ export default function AdminDashboard() {
     setError("");
     setSuccessMsg("");
     try {
-      await triggerEditorialRefresh();
-      setSuccessMsg("Editorial refresh started. Syncing stories...");
+      const result = await triggerEditorialRefresh();
+      if (result?.mock_mode) {
+        setError(
+          result.warning ||
+            "Real Firestore is unavailable, so this refresh only touched local mock data."
+        );
+        setRefreshRunning(false);
+        await handleRefresh();
+        return;
+      }
+      setSuccessMsg(result?.message || "Editorial refresh started. Syncing stories...");
       setTimeout(() => {
         handleRefresh();
         setRefreshRunning(false);
       }, 5000); // Wait briefly for story changes to propagate.
     } catch (err) {
-      setError("Editorial refresh could not be started.");
+      setError(err.message || "Editorial refresh could not be started.");
       setRefreshRunning(false);
     }
   };
