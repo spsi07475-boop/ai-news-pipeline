@@ -6,7 +6,6 @@ Production startup validation for News Ingestion Pipeline.
 
 import logging
 from app.config import settings
-from app.database import ping_db
 
 logger = logging.getLogger(__name__)
 
@@ -43,14 +42,10 @@ def validate_startup() -> None:
         raise RuntimeError(err_msg) from exc
 
     # 2. Database Accessibility Check
-    if not ping_db():
-        logger.error(
-            "[STARTUP VALIDATION] Database connectivity: DEGRADED. "
-            "The API will start so /health can expose the Firebase error, "
-            "but database-backed routes may be unavailable until Firestore access is fixed."
-        )
-    else:
-        logger.info("[STARTUP VALIDATION] Database connectivity: OK")
+    # Render requires the app to bind its port quickly. Firestore checks can
+    # block on external IAM/quota/network state, so /health performs them
+    # after startup instead of making the deploy fail before the port opens.
+    logger.info("[STARTUP VALIDATION] Database connectivity: deferred to /health")
 
     # 3. Scheduler Configuration Check
     if settings.collection_interval_minutes <= 0:
