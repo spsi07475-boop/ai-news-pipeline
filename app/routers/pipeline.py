@@ -25,6 +25,7 @@ from app.services.pipeline import run_pipeline
 from app.services.publisher import approve_item, reject_item
 from app.security import require_admin_api_key
 from app.services.firestore_utils import model_from_doc
+from app.services.public_cache import clear_public_news_cache
 
 logger = logging.getLogger(__name__)
 
@@ -114,6 +115,7 @@ def approve_queue_item(
 
     try:
         approve_item(db, item, is_breaking=body.is_breaking, notes=body.notes)
+        clear_public_news_cache()
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     return MessageResponse(message=f"Item {item_id} approved and published.")
@@ -158,6 +160,9 @@ def bulk_approve_queue_items(
             item = model_from_doc(ReviewQueue, docs[0])
             approve_item(db, item, notes=body.notes)
             approved_count += 1
+
+    if approved_count:
+        clear_public_news_cache()
 
     return MessageResponse(message=f"{approved_count} items approved and published.")
 

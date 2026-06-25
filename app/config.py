@@ -47,6 +47,8 @@ class Settings(BaseSettings):
     collection_interval_minutes: int = 15
     max_articles_per_source: int = 20
     semantic_dedup_threshold: float = 0.35
+    public_news_cache_ttl_seconds: int = 300
+    public_news_stale_cache_seconds: int = 86400
 
     # ── Translation ────────────────────────────────────────────────
     translation_provider: Literal["google_free", "deepl", "openai"] = "google_free"

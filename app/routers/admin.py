@@ -34,6 +34,7 @@ from app.services.maintenance import get_database_health
 from app.services.scheduler import get_scheduler_status
 from app.security import require_admin_api_key
 from app.services.firestore_utils import model_from_doc
+from app.services.public_cache import clear_public_news_cache
 
 logger = logging.getLogger(__name__)
 
@@ -399,6 +400,7 @@ def create_article(
         }
         
         db.collection("news_articles").document(article_id).set(article_data)
+        clear_public_news_cache()
         
         if payload.is_breaking:
             send_breaking_notification(db, payload.title, article_id)
@@ -453,6 +455,7 @@ def update_article(
             send_breaking_notification(db, payload.title, article_id)
             
         doc_ref.update(update_data)
+        clear_public_news_cache()
         
         # Return merged dict
         merged = {**old_data, **update_data}
@@ -481,6 +484,7 @@ def delete_article(
         if not doc_ref.get().exists:
             raise HTTPException(status_code=404, detail="Article not found")
         doc_ref.delete()
+        clear_public_news_cache()
         return None
     except HTTPException:
         raise
@@ -510,6 +514,7 @@ def toggle_breaking_news(
             "is_breaking": new_breaking_val,
             "updated_at": datetime.now(timezone.utc)
         })
+        clear_public_news_cache()
         
         if new_breaking_val:
             title = data.get("title_en") or data.get("raw_title") or "Breaking News"

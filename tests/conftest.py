@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.database import get_db
 import app.main as main_module
+from app.services.public_cache import clear_public_news_cache
 
 COLLECTION_MAPPING = {
     "NewsSource": "news_sources",
@@ -260,9 +261,11 @@ def db():
 @pytest.fixture
 def client(db, monkeypatch):
     from app.config import settings
+    clear_public_news_cache()
     monkeypatch.setattr(settings, "api_key", "")
     app.dependency_overrides[get_db] = lambda: db
     monkeypatch.setattr(main_module, "get_firestore_client", lambda: db)
     with TestClient(app, raise_server_exceptions=False) as c:
         yield c
     app.dependency_overrides.clear()
+    clear_public_news_cache()

@@ -5,14 +5,17 @@ Public-facing news endpoints (the website-facing API) using Firestore.
 """
 
 import logging
+from collections.abc import Callable
+from concurrent.futures import TimeoutError as QueryTimeoutError
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from google.api_core.exceptions import GoogleAPICallError
 from google.cloud import firestore
-from app.database import get_db
+from app.database import get_db, query_to_list_with_timeout
 from app.models import ArticleStatus, NewsArticle, NewsSource
 from app.schemas import NewsArticleDetail, NewsArticleSummary, PaginatedNews
 from app.services.firestore_utils import model_from_doc
+from app.services.public_cache import get_public_cache, set_public_cache
 
 logger = logging.getLogger(__name__)
 
@@ -27,9 +30,26 @@ def _log_firestore_unavailable(endpoint: str, exc: Exception) -> None:
     logger.warning("Firestore unavailable for %s: %s", endpoint, exc)
 
 
+def _with_public_cache(key: str, endpoint: str, build: Callable[[], object], fallback: Callable[[], object]) -> object:
+    cached = get_public_cache(key)
+    if cached is not None:
+        return cached
+
+    try:
+        return set_public_cache(key, build())
+    except (GoogleAPICallError, QueryTimeoutError, TimeoutError) as exc:
+        _log_firestore_unavailable(endpoint, exc)
+        stale = get_public_cache(key, allow_stale=True)
+        if stale is not None:
+            if isinstance(stale, dict):
+                stale["warning"] = "Showing cached news because the database is temporarily unavailable."
+            return stale
+        return fallback()
+
+
 def _get_sources_map(db: firestore.Client) -> dict[str, NewsSource]:
     sources = {}
-    docs = db.collection("news_sources").stream()
+    docs = query_to_list_with_timeout(db.collection("news_sources"))
     for doc in docs:
         sources[doc.id] = model_from_doc(NewsSource, doc)
     return sources
@@ -84,10 +104,10 @@ def list_published(
     page_size: int = Query(default=20, ge=1, le=100),
     db: firestore.Client = Depends(get_db),
 ) -> PaginatedNews:
-    try:
+    def build() -> PaginatedNews:
         query = db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).order_by("published_at", direction=firestore.Query.DESCENDING)
         
-        docs = list(query.stream())
+        docs = query_to_list_with_timeout(query)
         all_items = [model_from_doc(NewsArticle, doc) for doc in docs]
         all_items.sort(key=_sort_key)
         
@@ -104,9 +124,13 @@ def list_published(
             page_size=page_size,
             items=[_to_summary(a, sources.get(a.source_id)) for a in items],
         )
-    except GoogleAPICallError as exc:
-        _log_firestore_unavailable("list_published", exc)
-        return _empty_page(page, page_size)
+
+    return _with_public_cache(
+        f"news:list:{page}:{page_size}",
+        "list_published",
+        build,
+        lambda: _empty_page(page, page_size),
+    )
 
 
 @router.get(
@@ -114,15 +138,15 @@ def list_published(
     summary="Curated homepage payload",
 )
 def get_homepage(db: firestore.Client = Depends(get_db)) -> dict:
-    try:
+    def build() -> dict:
         sources = _get_sources_map(db)
         
-        breaking_docs = db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).where(filter=firestore.FieldFilter("is_breaking", "==", True)).order_by("published_at", direction=firestore.Query.DESCENDING).limit(20).stream()
+        breaking_docs = query_to_list_with_timeout(db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).where(filter=firestore.FieldFilter("is_breaking", "==", True)).order_by("published_at", direction=firestore.Query.DESCENDING).limit(20))
         breaking = [model_from_doc(NewsArticle, doc) for doc in breaking_docs]
         breaking.sort(key=_sort_key)
         breaking = breaking[:25]
         
-        latest_docs = db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).where(filter=firestore.FieldFilter("is_breaking", "==", False)).order_by("published_at", direction=firestore.Query.DESCENDING).limit(50).stream()
+        latest_docs = query_to_list_with_timeout(db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).where(filter=firestore.FieldFilter("is_breaking", "==", False)).order_by("published_at", direction=firestore.Query.DESCENDING).limit(50))
         latest = [model_from_doc(NewsArticle, doc) for doc in latest_docs]
         latest.sort(key=_sort_key)
         latest = latest[:40]
@@ -131,9 +155,13 @@ def get_homepage(db: firestore.Client = Depends(get_db)) -> dict:
             "breaking": [_to_summary(a, sources.get(a.source_id)) for a in breaking],
             "latest": [_to_summary(a, sources.get(a.source_id)) for a in latest],
         }
-    except GoogleAPICallError as exc:
-        _log_firestore_unavailable("get_homepage", exc)
-        return {"breaking": [], "latest": [], "warning": "News database is temporarily unavailable."}
+
+    return _with_public_cache(
+        "news:homepage",
+        "get_homepage",
+        build,
+        lambda: {"breaking": [], "latest": [], "warning": "News database is temporarily unavailable."},
+    )
 
 
 @router.get(
@@ -146,10 +174,10 @@ def list_breaking(
     page_size: int = Query(default=20, ge=1, le=100),
     db: firestore.Client = Depends(get_db),
 ) -> PaginatedNews:
-    try:
+    def build() -> PaginatedNews:
         query = db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).where(filter=firestore.FieldFilter("is_breaking", "==", True)).order_by("published_at", direction=firestore.Query.DESCENDING)
         
-        docs = list(query.stream())
+        docs = query_to_list_with_timeout(query)
         all_items = [model_from_doc(NewsArticle, doc) for doc in docs]
         all_items.sort(key=_sort_key)
         
@@ -166,9 +194,13 @@ def list_breaking(
             page_size=page_size,
             items=[_to_summary(a, sources.get(a.source_id)) for a in items],
         )
-    except GoogleAPICallError as exc:
-        _log_firestore_unavailable("list_breaking", exc)
-        return _empty_page(page, page_size)
+
+    return _with_public_cache(
+        f"news:breaking:{page}:{page_size}",
+        "list_breaking",
+        build,
+        lambda: _empty_page(page, page_size),
+    )
 
 
 @router.get(
@@ -202,11 +234,11 @@ def list_category(
         "breaking": "Breaking News",
     }
     
-    try:
+    def build() -> PaginatedNews:
         target_category = cat_mapping.get(cat_param) or category.title()
         query = db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).where(filter=firestore.FieldFilter("category", "==", target_category)).order_by("published_at", direction=firestore.Query.DESCENDING)
         
-        docs = list(query.stream())
+        docs = query_to_list_with_timeout(query)
         all_items = [model_from_doc(NewsArticle, doc) for doc in docs]
         all_items.sort(key=_sort_key)
         
@@ -223,9 +255,13 @@ def list_category(
             page_size=page_size,
             items=[_to_summary(a, sources.get(a.source_id)) for a in items],
         )
-    except GoogleAPICallError as exc:
-        _log_firestore_unavailable("list_category", exc)
-        return _empty_page(page, page_size)
+
+    return _with_public_cache(
+        f"news:category:{cat_param}:{page}:{page_size}",
+        "list_category",
+        build,
+        lambda: _empty_page(page, page_size),
+    )
 
 
 @router.get(
@@ -239,9 +275,9 @@ def search_news(
     page_size: int = Query(default=20, ge=1, le=100),
     db: firestore.Client = Depends(get_db),
 ) -> PaginatedNews:
-    try:
+    def build() -> PaginatedNews:
         # Firestore doesn't support full-text search out of the box, filtering in memory for demo
-        docs = list(db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).stream())
+        docs = query_to_list_with_timeout(db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)))
         
         q_lower = q.lower()
         matched_items = []
@@ -271,9 +307,13 @@ def search_news(
             page_size=page_size,
             items=[_to_summary(a, sources.get(a.source_id)) for a in items],
         )
-    except GoogleAPICallError as exc:
-        _log_firestore_unavailable("search_news", exc)
-        return _empty_page(page, page_size)
+
+    return _with_public_cache(
+        f"news:search:{q.lower()}:{page}:{page_size}",
+        "search_news",
+        build,
+        lambda: _empty_page(page, page_size),
+    )
 
 
 @router.get(
@@ -285,48 +325,55 @@ def get_article_by_slug(
     slug: str,
     db: firestore.Client = Depends(get_db),
 ) -> NewsArticleDetail:
-    try:
-        docs = list(db.collection("news_articles").where(filter=firestore.FieldFilter("slug", "==", slug)).where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).limit(1).stream())
-    except GoogleAPICallError as exc:
-        _log_firestore_unavailable("get_article_by_slug", exc)
+    def build() -> NewsArticleDetail:
+        docs = query_to_list_with_timeout(db.collection("news_articles").where(filter=firestore.FieldFilter("slug", "==", slug)).where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).limit(1))
+        
+        if not docs:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Article '{slug}' not found.",
+            )
+            
+        article = model_from_doc(NewsArticle, docs[0])
+        sources = _get_sources_map(db)
+        source = sources.get(article.source_id)
+        original_published_at = article.original_published_at
+        source_published_at = _source_published_at(article)
+        uploaded_at = _uploaded_at(article)
+
+        return NewsArticleDetail(
+            id=article.id,
+            slug=article.slug,
+            title=article.title_en or article.raw_title,
+            content=article.content_en,
+            summary=article.summary,
+            category=article.category,
+            tags=article.tags,
+            image_url=article.image_url,
+            author=article.author,
+            is_breaking=article.is_breaking,
+            source_name=source.name if source else "Unknown",
+            source_domain=source.domain if source else "unknown",
+            source_url=article.original_url,
+            original_url=article.original_url,
+            original_published_at=original_published_at,
+            published_at=source_published_at,
+            uploaded_at=uploaded_at,
+            meta_description=article.meta_description,
+            og_title=article.og_title,
+            og_description=article.og_description,
+            canonical_url=article.canonical_url,
+        )
+
+    result = _with_public_cache(
+        f"news:article:{slug}",
+        "get_article_by_slug",
+        build,
+        lambda: None,
+    )
+    if result is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="News database is temporarily unavailable.",
         )
-    
-    if not docs:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Article '{slug}' not found.",
-        )
-        
-    article = model_from_doc(NewsArticle, docs[0])
-    sources = _get_sources_map(db)
-    source = sources.get(article.source_id)
-    original_published_at = article.original_published_at
-    source_published_at = _source_published_at(article)
-    uploaded_at = _uploaded_at(article)
-
-    return NewsArticleDetail(
-        id=article.id,
-        slug=article.slug,
-        title=article.title_en or article.raw_title,
-        content=article.content_en,
-        summary=article.summary,
-        category=article.category,
-        tags=article.tags,
-        image_url=article.image_url,
-        author=article.author,
-        is_breaking=article.is_breaking,
-        source_name=source.name if source else "Unknown",
-        source_domain=source.domain if source else "unknown",
-        source_url=article.original_url,
-        original_url=article.original_url,
-        original_published_at=original_published_at,
-        published_at=source_published_at,
-        uploaded_at=uploaded_at,
-        meta_description=article.meta_description,
-        og_title=article.og_title,
-        og_description=article.og_description,
-        canonical_url=article.canonical_url,
-    )
+    return result

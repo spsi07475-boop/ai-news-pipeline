@@ -70,6 +70,19 @@ def test_get_homepage(client: TestClient):
     assert "latest" in r.json()
 
 
+def test_homepage_uses_cache_when_database_later_fails(client: TestClient, db):
+    first = client.get("/api/v1/news/homepage")
+    assert first.status_code == 200
+
+    def fail_collection(name):
+        raise RuntimeError("database should not be called on fresh cache hit")
+
+    db.collection = fail_collection
+    second = client.get("/api/v1/news/homepage")
+    assert second.status_code == 200
+    assert second.json() == first.json()
+
+
 def test_get_article_not_found(client: TestClient):
     r = client.get("/api/v1/news/article/non-existent-slug")
     assert r.status_code == 404
