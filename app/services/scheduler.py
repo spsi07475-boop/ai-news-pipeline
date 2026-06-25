@@ -11,7 +11,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.events import EVENT_JOB_EXECUTED, EVENT_JOB_ERROR, EVENT_JOB_MISSED
 from google.cloud import firestore
 from app.config import settings
-from app.database import get_firestore_client
+from app.database import get_firestore_client, ping_db, query_to_list_with_timeout
 from app.models import SchedulerLog
 from app.services.maintenance import cleanup_old_records
 from app.services.pipeline import run_pipeline
@@ -114,8 +114,21 @@ def _log_scheduler_event(job_id: str, status: str, message: str, scheduled_at=No
         logger.error(f"Failed to log scheduler event: {e}")
 
 
+def _database_ready_for_job(job_id: str) -> bool:
+    if ping_db():
+        return True
+    logger.warning(
+        "Skipping scheduled job %s because Firestore is not currently healthy. "
+        "Check /health for the current database diagnostic.",
+        job_id,
+    )
+    return False
+
+
 def _scheduled_pipeline() -> None:
     logger.info("Scheduled pipeline run starting…")
+    if not _database_ready_for_job("news_pipeline"):
+        return
     _log_scheduler_event("news_pipeline", "started", "Scheduled run started")
     try:
         db = get_firestore_client()
@@ -128,6 +141,8 @@ def _scheduled_pipeline() -> None:
 
 def _scheduled_cleanup() -> None:
     logger.info("Scheduled database cleanup starting...")
+    if not _database_ready_for_job("database_cleanup"):
+        return
     _log_scheduler_event("database_cleanup", "started", "Scheduled cleanup started")
     try:
         db = get_firestore_client()
@@ -140,6 +155,8 @@ def _scheduled_cleanup() -> None:
 
 def _scheduled_backup() -> None:
     logger.info("Scheduled backup starting...")
+    if not _database_ready_for_job("database_backup"):
+        return
     _log_scheduler_event("database_backup", "started", "Scheduled backup started")
     try:
         if settings.github_backup_repo and settings.github_backup_token:
@@ -268,11 +285,16 @@ def get_scheduler_status() -> dict:
         
     last_run = None
     try:
-        db = get_firestore_client()
-        docs = list(db.collection("scheduler_logs").order_by("created_at", direction=firestore.Query.DESCENDING).limit(1).stream())
-        if docs:
-            sl = model_from_doc(SchedulerLog, docs[0])
-            last_run = sl.created_at.isoformat()
+        if not _is_testing():
+            db = get_firestore_client()
+            docs = query_to_list_with_timeout(
+                db.collection("scheduler_logs")
+                .order_by("created_at", direction=firestore.Query.DESCENDING)
+                .limit(1)
+            )
+            if docs:
+                sl = model_from_doc(SchedulerLog, docs[0])
+                last_run = sl.created_at.isoformat()
     except Exception:
         pass
 

@@ -36,11 +36,18 @@ def test_health(client: TestClient):
     assert "db_ok" in body
 
 
+def test_live(client: TestClient):
+    r = client.get("/live")
+    assert r.status_code == 200
+    assert r.json()["status"] == "ok"
+
+
 def test_root(client: TestClient):
     r = client.get("/")
     assert r.status_code == 200
     assert "admin" in r.json()
     assert "news" in r.json()
+    assert "live" in r.json()
 
 
 # ─────────────────────────────────────────────────────────────────────

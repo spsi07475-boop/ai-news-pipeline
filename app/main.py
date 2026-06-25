@@ -20,7 +20,7 @@ from app.config import settings
 from app.routers import news, pipeline, admin, notification
 from app.schemas import HealthResponse
 from app.services.scheduler import start_scheduler, shutdown_scheduler
-from app.database import MockFirestoreClient, get_database_runtime_status, get_firestore_client
+from app.database import MockFirestoreClient, get_database_runtime_status, get_firestore_client, query_to_list_with_timeout
 from app.services.startup import validate_startup
 from app.models import NewsArticle
 
@@ -122,7 +122,7 @@ def health_check() -> HealthResponse:
         if isinstance(db, MockFirestoreClient):
             warning = "Using local mock database fallback; real Firestore is unavailable."
         else:
-            list(db.collection("health_check").limit(1).stream())
+            query_to_list_with_timeout(db.collection("health_check").limit(1))
             db_ok = True
     except Exception as exc:
         warning = str(exc)
@@ -136,6 +136,11 @@ def health_check() -> HealthResponse:
         db_mode=runtime["mode"],
         warning=warning or runtime["last_error"],
     )
+
+
+@app.get("/live", tags=["Health"])
+def live_check() -> dict:
+    return {"status": "ok", "version": "2.0.0"}
 
 
 api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
@@ -153,6 +158,7 @@ def root() -> dict:
         "version": "2.0.0",
         "docs": "/docs",
         "health": "/health",
+        "live": "/live",
         "admin": "/api/v1/admin",
         "news": "/api/v1/news",
     }

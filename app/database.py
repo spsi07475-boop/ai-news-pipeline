@@ -6,6 +6,7 @@ Firebase Firestore setup and client access.
 
 import logging
 import json
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from typing import Generator
 from app.config import settings
 
@@ -764,19 +765,44 @@ def get_database_runtime_status() -> dict:
     }
 
 
+def stream_query_with_timeout(query):
+    """Stream a Firestore query with a bounded timeout when the client supports it."""
+    timeout = max(float(settings.firestore_health_timeout_seconds), 0.1)
+    try:
+        return query.stream(timeout=timeout)
+    except TypeError:
+        return query.stream()
+
+
+def query_to_list_with_timeout(query):
+    """Collect a query result with a hard application-level timeout."""
+    timeout = max(float(settings.firestore_health_timeout_seconds), 0.1)
+    executor = ThreadPoolExecutor(max_workers=1)
+    future = executor.submit(lambda: list(stream_query_with_timeout(query)))
+    try:
+        return future.result(timeout=timeout + 0.5)
+    except TimeoutError as exc:
+        raise TimeoutError(f"Firestore query timed out after {timeout:.1f}s") from exc
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
+
+
 def check_firestore_connectivity() -> None:
     """
     Checks if Firestore is accessible and the API is enabled.
     Raises specific errors for different failure modes to be caught during startup validation.
     """
+    global _firestore_last_error
     try:
         client = get_firestore_client()
         if not client:
             raise RuntimeError("Firestore client could not be initialized (check credentials configuration).")
         
-        # Attempt to read a single document to verify API access and permissions
-        list(client.collection("health_check").limit(1).stream())
+        # Attempt to read a single document to verify API access and permissions.
+        query_to_list_with_timeout(client.collection("health_check").limit(1))
+        _firestore_last_error = None
     except Exception as exc:
+        _firestore_last_error = str(exc)
         if settings.app_env == "development":
             logger.warning("Firestore connectivity failed, but running in development mock fallback.")
             return

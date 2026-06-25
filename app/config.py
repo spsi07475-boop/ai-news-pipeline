@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     firebase_project_id: str = ""
     firebase_private_key: str = ""
     firebase_client_email: str = ""
+    firestore_health_timeout_seconds: float = 3.0
 
     # ── Google Drive ───────────────────────────────────────────────
     google_drive_folder_id: str = ""
