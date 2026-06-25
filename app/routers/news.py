@@ -7,6 +7,7 @@ Public-facing news endpoints (the website-facing API) using Firestore.
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from google.api_core.exceptions import GoogleAPICallError
 from google.cloud import firestore
 from app.database import get_db
 from app.models import ArticleStatus, NewsArticle, NewsSource
@@ -16,6 +17,14 @@ from app.services.firestore_utils import model_from_doc
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/news", tags=["News (Public)"])
+
+
+def _empty_page(page: int, page_size: int) -> PaginatedNews:
+    return PaginatedNews(total=0, page=page, page_size=page_size, items=[])
+
+
+def _log_firestore_unavailable(endpoint: str, exc: Exception) -> None:
+    logger.warning("Firestore unavailable for %s: %s", endpoint, exc)
 
 
 def _get_sources_map(db: firestore.Client) -> dict[str, NewsSource]:
@@ -75,25 +84,29 @@ def list_published(
     page_size: int = Query(default=20, ge=1, le=100),
     db: firestore.Client = Depends(get_db),
 ) -> PaginatedNews:
-    query = db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).order_by("published_at", direction=firestore.Query.DESCENDING)
-    
-    docs = list(query.stream())
-    all_items = [model_from_doc(NewsArticle, doc) for doc in docs]
-    all_items.sort(key=_sort_key)
-    
-    total = len(all_items)
-    start = (page - 1) * page_size
-    end = start + page_size
-    items = all_items[start:end]
-    
-    sources = _get_sources_map(db)
+    try:
+        query = db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).order_by("published_at", direction=firestore.Query.DESCENDING)
+        
+        docs = list(query.stream())
+        all_items = [model_from_doc(NewsArticle, doc) for doc in docs]
+        all_items.sort(key=_sort_key)
+        
+        total = len(all_items)
+        start = (page - 1) * page_size
+        end = start + page_size
+        items = all_items[start:end]
+        
+        sources = _get_sources_map(db)
 
-    return PaginatedNews(
-        total=total,
-        page=page,
-        page_size=page_size,
-        items=[_to_summary(a, sources.get(a.source_id)) for a in items],
-    )
+        return PaginatedNews(
+            total=total,
+            page=page,
+            page_size=page_size,
+            items=[_to_summary(a, sources.get(a.source_id)) for a in items],
+        )
+    except GoogleAPICallError as exc:
+        _log_firestore_unavailable("list_published", exc)
+        return _empty_page(page, page_size)
 
 
 @router.get(
@@ -101,22 +114,26 @@ def list_published(
     summary="Curated homepage payload",
 )
 def get_homepage(db: firestore.Client = Depends(get_db)) -> dict:
-    sources = _get_sources_map(db)
-    
-    breaking_docs = db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).where(filter=firestore.FieldFilter("is_breaking", "==", True)).order_by("published_at", direction=firestore.Query.DESCENDING).limit(20).stream()
-    breaking = [model_from_doc(NewsArticle, doc) for doc in breaking_docs]
-    breaking.sort(key=_sort_key)
-    breaking = breaking[:25]
-    
-    latest_docs = db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).where(filter=firestore.FieldFilter("is_breaking", "==", False)).order_by("published_at", direction=firestore.Query.DESCENDING).limit(50).stream()
-    latest = [model_from_doc(NewsArticle, doc) for doc in latest_docs]
-    latest.sort(key=_sort_key)
-    latest = latest[:40]
+    try:
+        sources = _get_sources_map(db)
+        
+        breaking_docs = db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).where(filter=firestore.FieldFilter("is_breaking", "==", True)).order_by("published_at", direction=firestore.Query.DESCENDING).limit(20).stream()
+        breaking = [model_from_doc(NewsArticle, doc) for doc in breaking_docs]
+        breaking.sort(key=_sort_key)
+        breaking = breaking[:25]
+        
+        latest_docs = db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).where(filter=firestore.FieldFilter("is_breaking", "==", False)).order_by("published_at", direction=firestore.Query.DESCENDING).limit(50).stream()
+        latest = [model_from_doc(NewsArticle, doc) for doc in latest_docs]
+        latest.sort(key=_sort_key)
+        latest = latest[:40]
 
-    return {
-        "breaking": [_to_summary(a, sources.get(a.source_id)) for a in breaking],
-        "latest": [_to_summary(a, sources.get(a.source_id)) for a in latest],
-    }
+        return {
+            "breaking": [_to_summary(a, sources.get(a.source_id)) for a in breaking],
+            "latest": [_to_summary(a, sources.get(a.source_id)) for a in latest],
+        }
+    except GoogleAPICallError as exc:
+        _log_firestore_unavailable("get_homepage", exc)
+        return {"breaking": [], "latest": [], "warning": "News database is temporarily unavailable."}
 
 
 @router.get(
@@ -129,25 +146,29 @@ def list_breaking(
     page_size: int = Query(default=20, ge=1, le=100),
     db: firestore.Client = Depends(get_db),
 ) -> PaginatedNews:
-    query = db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).where(filter=firestore.FieldFilter("is_breaking", "==", True)).order_by("published_at", direction=firestore.Query.DESCENDING)
-    
-    docs = list(query.stream())
-    all_items = [model_from_doc(NewsArticle, doc) for doc in docs]
-    all_items.sort(key=_sort_key)
-    
-    total = len(all_items)
-    start = (page - 1) * page_size
-    end = start + page_size
-    items = all_items[start:end]
-    
-    sources = _get_sources_map(db)
+    try:
+        query = db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).where(filter=firestore.FieldFilter("is_breaking", "==", True)).order_by("published_at", direction=firestore.Query.DESCENDING)
+        
+        docs = list(query.stream())
+        all_items = [model_from_doc(NewsArticle, doc) for doc in docs]
+        all_items.sort(key=_sort_key)
+        
+        total = len(all_items)
+        start = (page - 1) * page_size
+        end = start + page_size
+        items = all_items[start:end]
+        
+        sources = _get_sources_map(db)
 
-    return PaginatedNews(
-        total=total,
-        page=page,
-        page_size=page_size,
-        items=[_to_summary(a, sources.get(a.source_id)) for a in items],
-    )
+        return PaginatedNews(
+            total=total,
+            page=page,
+            page_size=page_size,
+            items=[_to_summary(a, sources.get(a.source_id)) for a in items],
+        )
+    except GoogleAPICallError as exc:
+        _log_firestore_unavailable("list_breaking", exc)
+        return _empty_page(page, page_size)
 
 
 @router.get(
@@ -181,26 +202,30 @@ def list_category(
         "breaking": "Breaking News",
     }
     
-    target_category = cat_mapping.get(cat_param) or category.title()
-    query = db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).where(filter=firestore.FieldFilter("category", "==", target_category)).order_by("published_at", direction=firestore.Query.DESCENDING)
-    
-    docs = list(query.stream())
-    all_items = [model_from_doc(NewsArticle, doc) for doc in docs]
-    all_items.sort(key=_sort_key)
-    
-    total = len(all_items)
-    start = (page - 1) * page_size
-    end = start + page_size
-    items = all_items[start:end]
-    
-    sources = _get_sources_map(db)
+    try:
+        target_category = cat_mapping.get(cat_param) or category.title()
+        query = db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).where(filter=firestore.FieldFilter("category", "==", target_category)).order_by("published_at", direction=firestore.Query.DESCENDING)
+        
+        docs = list(query.stream())
+        all_items = [model_from_doc(NewsArticle, doc) for doc in docs]
+        all_items.sort(key=_sort_key)
+        
+        total = len(all_items)
+        start = (page - 1) * page_size
+        end = start + page_size
+        items = all_items[start:end]
+        
+        sources = _get_sources_map(db)
 
-    return PaginatedNews(
-        total=total,
-        page=page,
-        page_size=page_size,
-        items=[_to_summary(a, sources.get(a.source_id)) for a in items],
-    )
+        return PaginatedNews(
+            total=total,
+            page=page,
+            page_size=page_size,
+            items=[_to_summary(a, sources.get(a.source_id)) for a in items],
+        )
+    except GoogleAPICallError as exc:
+        _log_firestore_unavailable("list_category", exc)
+        return _empty_page(page, page_size)
 
 
 @router.get(
@@ -214,37 +239,41 @@ def search_news(
     page_size: int = Query(default=20, ge=1, le=100),
     db: firestore.Client = Depends(get_db),
 ) -> PaginatedNews:
-    # Firestore doesn't support full-text search out of the box, filtering in memory for demo
-    docs = list(db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).stream())
-    
-    q_lower = q.lower()
-    matched_items = []
-    for doc in docs:
-        data = doc.to_dict() or {}
-        if (
-            q_lower in str(data.get("title_en", "")).lower() or
-            q_lower in str(data.get("raw_title", "")).lower() or
-            q_lower in str(data.get("content_en", "")).lower() or
-            q_lower in str(data.get("raw_content", "")).lower() or
-            q_lower in str(data.get("summary", "")).lower()
-        ):
-            matched_items.append(model_from_doc(NewsArticle, doc))
-            
-    matched_items.sort(key=_sort_key)
-    
-    total = len(matched_items)
-    start = (page - 1) * page_size
-    end = start + page_size
-    items = matched_items[start:end]
-    
-    sources = _get_sources_map(db)
+    try:
+        # Firestore doesn't support full-text search out of the box, filtering in memory for demo
+        docs = list(db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).stream())
+        
+        q_lower = q.lower()
+        matched_items = []
+        for doc in docs:
+            data = doc.to_dict() or {}
+            if (
+                q_lower in str(data.get("title_en", "")).lower() or
+                q_lower in str(data.get("raw_title", "")).lower() or
+                q_lower in str(data.get("content_en", "")).lower() or
+                q_lower in str(data.get("raw_content", "")).lower() or
+                q_lower in str(data.get("summary", "")).lower()
+            ):
+                matched_items.append(model_from_doc(NewsArticle, doc))
+                
+        matched_items.sort(key=_sort_key)
+        
+        total = len(matched_items)
+        start = (page - 1) * page_size
+        end = start + page_size
+        items = matched_items[start:end]
+        
+        sources = _get_sources_map(db)
 
-    return PaginatedNews(
-        total=total,
-        page=page,
-        page_size=page_size,
-        items=[_to_summary(a, sources.get(a.source_id)) for a in items],
-    )
+        return PaginatedNews(
+            total=total,
+            page=page,
+            page_size=page_size,
+            items=[_to_summary(a, sources.get(a.source_id)) for a in items],
+        )
+    except GoogleAPICallError as exc:
+        _log_firestore_unavailable("search_news", exc)
+        return _empty_page(page, page_size)
 
 
 @router.get(
@@ -256,7 +285,14 @@ def get_article_by_slug(
     slug: str,
     db: firestore.Client = Depends(get_db),
 ) -> NewsArticleDetail:
-    docs = list(db.collection("news_articles").where(filter=firestore.FieldFilter("slug", "==", slug)).where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).limit(1).stream())
+    try:
+        docs = list(db.collection("news_articles").where(filter=firestore.FieldFilter("slug", "==", slug)).where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).limit(1).stream())
+    except GoogleAPICallError as exc:
+        _log_firestore_unavailable("get_article_by_slug", exc)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="News database is temporarily unavailable.",
+        )
     
     if not docs:
         raise HTTPException(
