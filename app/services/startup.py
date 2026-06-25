@@ -44,10 +44,13 @@ def validate_startup() -> None:
 
     # 2. Database Accessibility Check
     if not ping_db():
-        err_msg = "Startup failed: Database is not accessible."
-        logger.critical(err_msg)
-        raise RuntimeError(err_msg)
-    logger.info("[STARTUP VALIDATION] Database connectivity: OK")
+        logger.error(
+            "[STARTUP VALIDATION] Database connectivity: DEGRADED. "
+            "The API will start so /health can expose the Firebase error, "
+            "but database-backed routes may be unavailable until Firestore access is fixed."
+        )
+    else:
+        logger.info("[STARTUP VALIDATION] Database connectivity: OK")
 
     # 3. Scheduler Configuration Check
     if settings.collection_interval_minutes <= 0:

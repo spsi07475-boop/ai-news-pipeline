@@ -17,18 +17,19 @@ def test_startup_validation_success():
                 # Should not raise any exceptions
                 validate_startup()
 
-def test_startup_validation_db_failure():
-    """Test that startup validation fails if database is not reachable."""
+def test_startup_validation_db_failure_is_non_fatal():
+    """Test that startup validation allows degraded startup if database is not reachable."""
     with patch("app.services.startup.ping_db", return_value=False):
         with patch("builtins.open", mock_open()):
             with patch("app.services.startup.settings") as mock_settings:
                 mock_settings.log_path = "app.log"
+                mock_settings.collection_interval_minutes = 15
                 mock_settings.debug = False
                 mock_settings.api_key = "test-production-key"
                 mock_settings.cors_origin_list = ["https://example.com"]
-                with pytest.raises(RuntimeError) as exc_info:
-                    validate_startup()
-                assert "Database is not accessible" in str(exc_info.value)
+                mock_settings.translation_provider = "google_free"
+                mock_settings.summarizer_provider = "local"
+                validate_startup()
 
 def test_startup_validation_invalid_scheduler():
     """Test that startup validation fails on invalid scheduler config."""
