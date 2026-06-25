@@ -8,12 +8,19 @@ import logging
 import httpx
 import base64
 import json
+import uuid
+import re
+import hashlib
+from datetime import datetime, timezone
+from typing import Optional, List
+from pydantic import BaseModel
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from google.cloud import firestore
 from app.config import settings
 
 from app.database import get_db
+from app.models import ArticleStatus
 from app.models import NewsSource, PipelineRun, RunStatus, SchedulerLog
 from app.schemas import (
     DashboardResponse,
@@ -274,3 +281,246 @@ def get_backup(filename: str):
         return json.loads(content)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to decode backup content: {e}")
+
+
+# ── Manual News CRUD & Notifications ─────────────────────────────────────────
+
+def generate_unique_slug(db: firestore.Client, title: str) -> str:
+    # Basic slugification
+    base_slug = re.sub(r'[\s_-]+', '-', re.sub(r'[^\w\s-]', '', title.lower().strip()))
+    if not base_slug:
+        base_slug = "news-article"
+    slug = base_slug
+    counter = 1
+    while True:
+        docs = list(db.collection("news_articles").where(filter=firestore.FieldFilter("slug", "==", slug)).limit(1).stream())
+        if not docs:
+            return slug
+        slug = f"{base_slug}-{counter}"
+        counter += 1
+
+
+def send_breaking_notification(db: firestore.Client, title: str, article_id: str):
+    try:
+        from firebase_admin import messaging
+    except ImportError:
+        logger.warning("firebase_admin.messaging could not be imported. Skipping notification.")
+        return
+
+    try:
+        docs = list(db.collection("device_tokens").stream())
+        tokens = [doc.to_dict().get("token") for doc in docs if doc.to_dict() and doc.to_dict().get("token")]
+        
+        if not tokens:
+            logger.info("No registered device tokens found. Skipping FCM notification.")
+            return
+
+        logger.info(f"Sending breaking news FCM notification to {len(tokens)} devices...")
+        
+        # Batch size for MulticastMessage is 500
+        batch_size = 500
+        for i in range(0, len(tokens), batch_size):
+            chunk = tokens[i : i + batch_size]
+            message = messaging.MulticastMessage(
+                notification=messaging.Notification(
+                    title="Breaking News 🚨",
+                    body=title,
+                ),
+                data={
+                    "articleId": article_id,
+                },
+                tokens=chunk,
+            )
+            response = messaging.send_multicast(message)
+            logger.info(f"FCM batch sent: {response.success_count} success, {response.failure_count} failure")
+    except Exception as e:
+        logger.error(f"Failed to send breaking news notification: {e}")
+
+
+class AdminArticlePayload(BaseModel):
+    title: str
+    summary: Optional[str] = ""
+    content: Optional[str] = ""
+    category: Optional[str] = "General"
+    image_url: Optional[str] = ""
+    source_name: Optional[str] = "Self"
+    source_url: Optional[str] = ""
+    is_breaking: bool = False
+    tags: List[str] = []
+
+
+@router.post("/articles")
+def create_article(
+    payload: AdminArticlePayload,
+    db: firestore.Client = Depends(get_db),
+):
+    try:
+        # Check / Create default manual source
+        source_ref = db.collection("news_sources").document("admin")
+        if not source_ref.get().exists:
+            source_ref.set({
+                "id": "admin",
+                "name": payload.source_name or "Admin Manual",
+                "domain": "samayapatrika.app",
+                "feed_url": "",
+                "is_active": True,
+                "consecutive_failures": 0,
+            })
+            
+        slug = generate_unique_slug(db, payload.title)
+        url_hash = hashlib.md5(slug.encode('utf-8')).hexdigest()
+        article_id = str(uuid.uuid4())
+        
+        now = datetime.now(timezone.utc)
+        
+        article_data = {
+            "id": article_id,
+            "source_id": "admin",
+            "url_hash": url_hash,
+            "dedup_key": url_hash,
+            "original_url": payload.source_url or f"https://samayapatrika.app/article/{slug}",
+            "raw_title": payload.title,
+            "title_en": payload.title,
+            "raw_content": payload.content,
+            "content_en": payload.content,
+            "summary": payload.summary,
+            "category": payload.category or "General",
+            "tags": payload.tags,
+            "image_url": payload.image_url,
+            "author": "Administrator",
+            "is_breaking": payload.is_breaking,
+            "status": ArticleStatus.PUBLISHED.value, # Published directly
+            "slug": slug,
+            "quality_score": 10.0,
+            "priority": 1 if payload.is_breaking else 4,
+            "created_at": now,
+            "updated_at": now,
+            "published_at": now,
+        }
+        
+        db.collection("news_articles").document(article_id).set(article_data)
+        
+        if payload.is_breaking:
+            send_breaking_notification(db, payload.title, article_id)
+            
+        return article_data
+    except Exception as e:
+        logger.error(f"Error creating manual article: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to create article: {str(e)}"
+        )
+
+
+@router.put("/articles/{article_id}")
+def update_article(
+    article_id: str,
+    payload: AdminArticlePayload,
+    db: firestore.Client = Depends(get_db),
+):
+    try:
+        doc_ref = db.collection("news_articles").document(article_id)
+        doc = doc_ref.get()
+        if not doc.exists:
+            raise HTTPException(status_code=404, detail="Article not found")
+            
+        old_data = doc.to_dict() or {}
+        
+        # If title changed, update slug
+        slug = old_data.get("slug")
+        if not slug or old_data.get("raw_title") != payload.title:
+            slug = generate_unique_slug(db, payload.title)
+            
+        now = datetime.now(timezone.utc)
+        
+        update_data = {
+            "raw_title": payload.title,
+            "title_en": payload.title,
+            "raw_content": payload.content,
+            "content_en": payload.content,
+            "summary": payload.summary,
+            "category": payload.category or "General",
+            "tags": payload.tags,
+            "image_url": payload.image_url,
+            "is_breaking": payload.is_breaking,
+            "slug": slug,
+            "updated_at": now,
+        }
+        
+        # If breaking toggled true, send notification
+        was_breaking = old_data.get("is_breaking", False)
+        if payload.is_breaking and not was_breaking:
+            send_breaking_notification(db, payload.title, article_id)
+            
+        doc_ref.update(update_data)
+        
+        # Return merged dict
+        merged = {**old_data, **update_data}
+        # convert datetimes to iso strings for json compatibility
+        for k, v in merged.items():
+            if isinstance(v, datetime):
+                merged[k] = v.isoformat()
+        return merged
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error updating article: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to update article: {str(e)}"
+        )
+
+
+@router.delete("/articles/{article_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_article(
+    article_id: str,
+    db: firestore.Client = Depends(get_db),
+):
+    try:
+        doc_ref = db.collection("news_articles").document(article_id)
+        if not doc_ref.get().exists:
+            raise HTTPException(status_code=404, detail="Article not found")
+        doc_ref.delete()
+        return None
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error deleting article: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to delete article: {str(e)}"
+        )
+
+
+@router.post("/articles/{article_id}/breaking")
+def toggle_breaking_news(
+    article_id: str,
+    db: firestore.Client = Depends(get_db),
+):
+    try:
+        doc_ref = db.collection("news_articles").document(article_id)
+        doc = doc_ref.get()
+        if not doc.exists:
+            raise HTTPException(status_code=404, detail="Article not found")
+            
+        data = doc.to_dict() or {}
+        new_breaking_val = not data.get("is_breaking", False)
+        
+        doc_ref.update({
+            "is_breaking": new_breaking_val,
+            "updated_at": datetime.now(timezone.utc)
+        })
+        
+        if new_breaking_val:
+            title = data.get("title_en") or data.get("raw_title") or "Breaking News"
+            send_breaking_notification(db, title, article_id)
+            
+        return {"is_breaking": new_breaking_val}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error toggling breaking: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to toggle breaking news: {str(e)}"
+        )

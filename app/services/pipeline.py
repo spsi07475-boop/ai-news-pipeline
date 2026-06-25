@@ -29,6 +29,9 @@ from app.services.dedup import (
     article_dedup_key,
     content_already_seen,
     content_fingerprint,
+    check_semantic_duplicate,
+    batch_check_seen_articles,
+    url_hash,
 )
 from app.services.summarizer import process_ai_enrichment
 from app.services.seo import build_seo_metadata, detect_breaking
@@ -76,11 +79,17 @@ def _fail_article(db: firestore.Client, article: NewsArticle, error: str) -> Non
         })
 
 
-def _process_article(db: firestore.Client, raw_dict: dict, stats: dict) -> None:
+def _process_article(db: firestore.Client, raw_dict: dict, stats: dict, seen_set: set[str] = None) -> None:
     url = raw_dict.get("original_url", "")
     dedup_key = article_dedup_key(raw_dict)
 
-    if article_already_seen(db, raw_dict):
+    is_dup = False
+    if seen_set is not None:
+        is_dup = (dedup_key in seen_set) or (url_hash(url) in seen_set)
+    else:
+        is_dup = article_already_seen(db, raw_dict)
+
+    if is_dup:
         stats["skipped_dedup"] = stats.get("skipped_dedup", 0) + 1
         logger.debug("Skipped duplicate article: url=%s dedup_key=%s", url, dedup_key)
         return
@@ -135,6 +144,16 @@ def _process_article(db: firestore.Client, raw_dict: dict, stats: dict) -> None:
             stats["failed"] = stats.get("failed", 0) + 1
             return
 
+        # Semantic check (cross-source deduplication)
+        is_sem_dup, matching_title = check_semantic_duplicate(db, article.title_en or article.raw_title)
+        if is_sem_dup:
+            stats["skipped_dedup"] = stats.get("skipped_dedup", 0) + 1
+            article.status = ArticleStatus.REJECTED.value
+            article.error_message = f"Rejected: Semantic duplicate of '{matching_title}'"
+            doc_ref.update({"status": article.status, "error_message": article.error_message})
+            logger.info("Semantic duplicate detected: '%s' matches existing '%s'", article.title_en or article.raw_title, matching_title)
+            return
+
         enriched = process_ai_enrichment(translated)
         article.summary = enriched.get("summary")
         article.quality_score = enriched.get("quality_score", 0.0)
@@ -181,6 +200,13 @@ def _process_article(db: firestore.Client, raw_dict: dict, stats: dict) -> None:
         article.published_at = _utcnow()
         doc_ref.set(article.model_dump(exclude={"id"}))
         stats["auto_published"] = stats.get("auto_published", 0) + 1
+
+        if article.is_breaking:
+            try:
+                from app.routers.admin import send_breaking_notification
+                send_breaking_notification(db, title_for_seo, article.id)
+            except Exception as e:
+                logger.error("Failed to send automatic breaking notification for %s: %s", article.id, e)
         
 
 
@@ -220,8 +246,11 @@ def run_pipeline(db: firestore.Client, triggered_by: str = "scheduler") -> Pipel
             stats["source_stats"] = source_stats
             logger.info("Run #%s: fetched %d articles.", run.id, stats["fetched"])
 
+            # Batch check duplicate articles to optimize Firestore read units
+            seen_set = batch_check_seen_articles(db, raw_articles)
+
             for raw_dict in raw_articles:
-                _process_article(db, raw_dict, stats)
+                _process_article(db, raw_dict, stats, seen_set)
 
             run.status = RunStatus.PARTIAL.value if stats["failed"] > 0 else RunStatus.SUCCESS.value
 

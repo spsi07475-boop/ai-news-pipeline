@@ -78,7 +78,9 @@ class NewsArticleSummary(BaseModel):
     source_url: str
     original_url: str
 
+    original_published_at: Optional[datetime] = None
     published_at: Optional[datetime] = None
+    uploaded_at: Optional[datetime] = None
 
 
 class NewsArticleDetail(NewsArticleSummary):

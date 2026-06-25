@@ -19,3 +19,15 @@ google-credentials*.json
 service-account*.json
 secrets/
 precise-crowbar*.json
+
+# ── Mobile app (Samaya Patrika Android APK) ───────────────────────
+mobile/node_modules/
+mobile/dist/
+mobile/android/
+mobile/ios/
+mobile/.env
+mobile/.env.local
+mobile/.env.preview
+# Design mockup screenshots — kept locally, not in git
+mobile/stitch_pr_cis_short_news/
+stitch_pr_cis_short_news/

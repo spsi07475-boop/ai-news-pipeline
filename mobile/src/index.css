@@ -1,0 +1,85 @@
+@import url("https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap");
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: light;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+:root.dark {
+  color-scheme: dark;
+}
+
+body {
+  min-width: 320px;
+  min-height: 100dvh;
+  margin: 0;
+  background: #faf9f8;
+}
+
+#root > div {
+  background: #faf9f8;
+}
+
+.dark body {
+  background: #00112e;
+}
+
+.dark #root > div {
+  background: #00112e;
+}
+
+@layer base {
+  a,
+  button,
+  input {
+    @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-patrika-blue focus-visible:ring-offset-2 focus-visible:ring-offset-patrika-paper dark:focus-visible:ring-offset-ink-950;
+  }
+
+  img {
+    @apply bg-ink-100 dark:bg-ink-800;
+  }
+}
+
+@layer components {
+  .page-shell {
+    @apply mx-auto w-full max-w-6xl px-4 pb-28 pt-5 sm:px-6 lg:px-8 lg:pb-12;
+  }
+
+  .section-title {
+    @apply font-editorial text-3xl font-bold leading-tight text-patrika-ink dark:text-white;
+  }
+
+  .eyebrow {
+    @apply text-xs font-bold uppercase text-patrika-marigold;
+    letter-spacing: 0.08em;
+  }
+
+  .tap-target {
+    @apply inline-flex min-h-11 min-w-11 items-center justify-center rounded-md transition;
+  }
+
+  .editorial-panel {
+    border: 1px solid #e2e2e2;
+    background: #ffffff;
+  }
+
+  .dark .editorial-panel {
+    border-color: rgba(255, 255, 255, 0.1);
+    background: #041b3d;
+  }
+
+  .editorial-muted {
+    background: #f5f1ed;
+  }
+
+  .dark .editorial-muted {
+    background: rgba(255, 255, 255, 0.05);
+  }
+}

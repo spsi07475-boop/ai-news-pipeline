@@ -8,6 +8,23 @@ from app.database import get_db
 from app.main import app
 from app.models import ArticleStatus, NewsArticle, NewsSource, ReviewQueue, ReviewStatus
 
+
+def _registered_http_routes(route, prefix=""):
+    route_path = getattr(route, "path", None)
+    methods = getattr(route, "methods", None)
+    if route_path is not None and methods is not None:
+        yield prefix + route_path, methods
+
+    include_context = getattr(route, "include_context", None)
+    included_router = getattr(include_context, "included_router", None)
+    if included_router is None:
+        return
+
+    nested_prefix = prefix + getattr(include_context, "prefix", "")
+    for nested_route in getattr(included_router, "routes", []):
+        yield from _registered_http_routes(nested_route, nested_prefix)
+
+
 def _source(db, domain="audit.test"):
     source = NewsSource(name="Audit Source", domain=domain, feed_url="https://audit.test/rss")
     db.add(source)
@@ -38,10 +55,10 @@ def _pending_article(db, source, title="Pending Audit", is_breaking=False):
 
 def test_no_duplicate_admin_runs_route_registered():
     matches = [
-        route
+        path
         for route in app.routes
-        if getattr(route, "path", None) == "/api/v1/admin/runs"
-        and "GET" in getattr(route, "methods", set())
+        for path, methods in _registered_http_routes(route)
+        if path == "/api/v1/admin/runs" and "GET" in methods
     ]
     assert len(matches) == 1
 

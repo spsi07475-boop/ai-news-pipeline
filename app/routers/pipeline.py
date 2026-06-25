@@ -172,6 +172,26 @@ def trigger_pipeline(
     background_tasks: BackgroundTasks,
     db: firestore.Client = Depends(get_db),
 ) -> PipelineTriggerResponse:
+    # Check if we are running in Mock Database Mode to return instantly.
+    # This prevents hitting Groq rate limits or Google Translate captchas during local validation.
+    from app.database import MockFirestoreClient
+    if isinstance(db, MockFirestoreClient):
+        from app.models import RunStatus
+        from datetime import datetime, timezone
+        mock_run_id = "mock-run-123"
+        db.collection("pipeline_runs").document(mock_run_id).set({
+            "started_at": datetime.now(timezone.utc),
+            "finished_at": datetime.now(timezone.utc),
+            "status": RunStatus.SUCCESS.value,
+            "triggered_by": "api",
+            "stats": {"source_stats": {}}
+        })
+        return PipelineTriggerResponse(
+            run_id=mock_run_id,
+            message="Pipeline has been triggered synchronously (Mock Mode)",
+            triggered_by="api",
+        )
+
     run = run_pipeline(db, triggered_by="api")
     return PipelineTriggerResponse(
         run_id=run.id,

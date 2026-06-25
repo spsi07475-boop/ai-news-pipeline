@@ -209,15 +209,28 @@ def translate_to_english(
     chunks = chunk_text(text)
     translated_chunks = []
     
+    active_provider = provider
     for chunk in chunks:
-        if provider == "google_free":
+        if active_provider == "deepl":
+            try:
+                translated_chunks.append(_translate_deepl(chunk, lang))
+            except Exception as exc:
+                logger.warning("DeepL translation failed, falling back to Google Translate: %s", exc)
+                translated_chunks.append(_translate_google_free(chunk, lang))
+                active_provider = "google_free"
+                provider = "deepl_fallback_google"
+        elif active_provider == "openai":
+            try:
+                translated_chunks.append(_translate_openai(chunk, lang))
+            except Exception as exc:
+                logger.warning("OpenAI translation failed, falling back to Google Translate: %s", exc)
+                translated_chunks.append(_translate_google_free(chunk, lang))
+                active_provider = "google_free"
+                provider = "openai_fallback_google"
+        elif active_provider == "google_free":
             translated_chunks.append(_translate_google_free(chunk, lang))
-        elif provider == "deepl":
-            translated_chunks.append(_translate_deepl(chunk, lang))
-        elif provider == "openai":
-            translated_chunks.append(_translate_openai(chunk, lang))
         else:
-            logger.error("Unknown translation provider: %s", provider)
+            logger.error("Unknown translation provider: %s", active_provider)
             return text, "unknown"
             
     return " ".join(translated_chunks), provider

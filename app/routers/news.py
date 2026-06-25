@@ -8,8 +8,6 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from google.cloud import firestore
-from datetime import datetime, timezone
-
 from app.database import get_db
 from app.models import ArticleStatus, NewsArticle, NewsSource
 from app.schemas import NewsArticleDetail, NewsArticleSummary, PaginatedNews
@@ -28,7 +26,25 @@ def _get_sources_map(db: firestore.Client) -> dict[str, NewsSource]:
     return sources
 
 
+def _source_published_at(article: NewsArticle):
+    return article.original_published_at or article.published_at or article.created_at
+
+
+def _uploaded_at(article: NewsArticle):
+    return article.published_at or article.created_at
+
+
+def _sort_key(article: NewsArticle):
+    display_time = _source_published_at(article)
+    timestamp = display_time.timestamp() if display_time else 0
+    return (getattr(article, "priority", 4), -timestamp)
+
+
 def _to_summary(article: NewsArticle, source: NewsSource | None) -> NewsArticleSummary:
+    original_published_at = article.original_published_at
+    source_published_at = _source_published_at(article)
+    uploaded_at = _uploaded_at(article)
+
     return NewsArticleSummary(
         id=article.id,
         slug=article.slug,
@@ -43,7 +59,9 @@ def _to_summary(article: NewsArticle, source: NewsSource | None) -> NewsArticleS
         source_domain=source.domain if source else "unknown",
         source_url=article.original_url,
         original_url=article.original_url,
-        published_at=article.published_at,
+        original_published_at=original_published_at,
+        published_at=source_published_at,
+        uploaded_at=uploaded_at,
     )
 
 
@@ -61,7 +79,7 @@ def list_published(
     
     docs = list(query.stream())
     all_items = [model_from_doc(NewsArticle, doc) for doc in docs]
-    all_items.sort(key=lambda x: (getattr(x, "priority", 4), -(x.published_at.timestamp() if x.published_at else 0)))
+    all_items.sort(key=_sort_key)
     
     total = len(all_items)
     start = (page - 1) * page_size
@@ -87,13 +105,13 @@ def get_homepage(db: firestore.Client = Depends(get_db)) -> dict:
     
     breaking_docs = db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).where(filter=firestore.FieldFilter("is_breaking", "==", True)).order_by("published_at", direction=firestore.Query.DESCENDING).limit(20).stream()
     breaking = [model_from_doc(NewsArticle, doc) for doc in breaking_docs]
-    breaking.sort(key=lambda x: (getattr(x, "priority", 4), -(x.published_at.timestamp() if x.published_at else 0)))
-    breaking = breaking[:5]
+    breaking.sort(key=_sort_key)
+    breaking = breaking[:25]
     
     latest_docs = db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).where(filter=firestore.FieldFilter("is_breaking", "==", False)).order_by("published_at", direction=firestore.Query.DESCENDING).limit(50).stream()
     latest = [model_from_doc(NewsArticle, doc) for doc in latest_docs]
-    latest.sort(key=lambda x: (getattr(x, "priority", 4), -(x.published_at.timestamp() if x.published_at else 0)))
-    latest = latest[:10]
+    latest.sort(key=_sort_key)
+    latest = latest[:40]
 
     return {
         "breaking": [_to_summary(a, sources.get(a.source_id)) for a in breaking],
@@ -115,7 +133,7 @@ def list_breaking(
     
     docs = list(query.stream())
     all_items = [model_from_doc(NewsArticle, doc) for doc in docs]
-    all_items.sort(key=lambda x: (getattr(x, "priority", 4), -(x.published_at.timestamp() if x.published_at else 0)))
+    all_items.sort(key=_sort_key)
     
     total = len(all_items)
     start = (page - 1) * page_size
@@ -168,7 +186,7 @@ def list_category(
     
     docs = list(query.stream())
     all_items = [model_from_doc(NewsArticle, doc) for doc in docs]
-    all_items.sort(key=lambda x: (getattr(x, "priority", 4), -(x.published_at.timestamp() if x.published_at else 0)))
+    all_items.sort(key=_sort_key)
     
     total = len(all_items)
     start = (page - 1) * page_size
@@ -212,13 +230,7 @@ def search_news(
         ):
             matched_items.append(model_from_doc(NewsArticle, doc))
             
-    # Sort by priority then published_at
-    matched_items.sort(
-        key=lambda x: (
-            getattr(x, "priority", 4),
-            -(x.published_at.timestamp() if x.published_at else 0)
-        )
-    )
+    matched_items.sort(key=_sort_key)
     
     total = len(matched_items)
     start = (page - 1) * page_size
@@ -255,6 +267,9 @@ def get_article_by_slug(
     article = model_from_doc(NewsArticle, docs[0])
     sources = _get_sources_map(db)
     source = sources.get(article.source_id)
+    original_published_at = article.original_published_at
+    source_published_at = _source_published_at(article)
+    uploaded_at = _uploaded_at(article)
 
     return NewsArticleDetail(
         id=article.id,
@@ -271,7 +286,9 @@ def get_article_by_slug(
         source_domain=source.domain if source else "unknown",
         source_url=article.original_url,
         original_url=article.original_url,
-        published_at=article.published_at,
+        original_published_at=original_published_at,
+        published_at=source_published_at,
+        uploaded_at=uploaded_at,
         meta_description=article.meta_description,
         og_title=article.og_title,
         og_description=article.og_description,

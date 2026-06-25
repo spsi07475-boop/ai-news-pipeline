@@ -69,7 +69,8 @@ def _make_source(db, name="Src", domain=None, feed_url="https://x.com/rss",
 
 def _make_published_article(db, source, title="Test Article", slug_suffix="",
                              category="Technology", is_breaking=False,
-                             image_url=None, content="Some content"):
+                             image_url=None, content="Some content",
+                             original_published_at=None, uploaded_at=None):
     import uuid
     uid = uuid.uuid4().hex[:8] + slug_suffix
     a = NewsArticle(
@@ -83,7 +84,8 @@ def _make_published_article(db, source, title="Test Article", slug_suffix="",
         category=category,
         status=ArticleStatus.PUBLISHED,
         slug=f"{uid}-article",
-        published_at=datetime.now(timezone.utc),
+        original_published_at=original_published_at,
+        published_at=uploaded_at or datetime.now(timezone.utc),
         is_breaking=is_breaking,
         image_url=image_url,
         meta_description="A summary of the article.",
@@ -629,8 +631,30 @@ class TestNewsEndpoints:
         item = r.json()["items"][0]
         for field in ["id", "title", "summary", "category", "image_url",
                       "is_breaking", "source_name", "source_domain",
-                      "original_url", "published_at"]:
+                      "original_url", "original_published_at", "published_at", "uploaded_at"]:
             assert field in item, f"Missing field: {field}"
+
+    def test_public_time_uses_source_publish_time_not_pipeline_time(self, client, db):
+        src = _make_source(db, name="The Hindu", domain="thehindu.test")
+        source_time = datetime(2026, 6, 25, 10, 30, tzinfo=timezone.utc)
+        pipeline_time = datetime(2026, 6, 25, 10, 50, tzinfo=timezone.utc)
+        article = _make_published_article(
+            db,
+            src,
+            title="Source Time Article",
+            slug_suffix="source-time",
+            original_published_at=source_time,
+            uploaded_at=pipeline_time,
+        )
+        db.commit()
+
+        response = client.get(f"/api/v1/news/article/{article.slug}")
+
+        assert response.status_code == 200
+        body = response.json()
+        assert body["published_at"] == source_time.isoformat().replace("+00:00", "Z")
+        assert body["original_published_at"] == source_time.isoformat().replace("+00:00", "Z")
+        assert body["uploaded_at"] == pipeline_time.isoformat().replace("+00:00", "Z")
 
     def test_image_url_field_present(self, client, db):
         r = client.get("/api/v1/news/")

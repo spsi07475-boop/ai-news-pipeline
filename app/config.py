@@ -45,6 +45,7 @@ class Settings(BaseSettings):
     enable_scheduler: bool = True
     collection_interval_minutes: int = 15
     max_articles_per_source: int = 20
+    semantic_dedup_threshold: float = 0.35
 
     # ── Translation ────────────────────────────────────────────────
     translation_provider: Literal["google_free", "deepl", "openai"] = "google_free"

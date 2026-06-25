@@ -106,6 +106,87 @@ class TestDedup:
         fp = content_fingerprint("Hello world this is a test article.")
         assert len(fp) == 64
 
+    def test_tokenize(self):
+        from app.services.dedup import tokenize
+        tokens = tokenize("PM Modi visits Bengaluru to inaugurate new airport terminal!")
+        assert "modi" in tokens
+        assert "bengaluru" in tokens
+        assert "inaugurate" in tokens
+        assert "airport" in tokens
+        assert "terminal" in tokens
+        assert "to" not in tokens  # Stopword
+        assert "pm" in tokens  # pm is length 2 and not a stopword
+
+    def test_jaccard_similarity(self):
+        from app.services.dedup import jaccard_similarity
+        set1 = {"modi", "bengaluru", "airport"}
+        set2 = {"modi", "airport", "inaugurate"}
+        sim = jaccard_similarity(set1, set2)
+        # Intersection = {"modi", "airport"} (2)
+        # Union = {"modi", "bengaluru", "airport", "inaugurate"} (4)
+        # Sim = 2/4 = 0.5
+        assert sim == 0.5
+
+    def test_check_semantic_duplicate(self, db):
+        from app.services.dedup import check_semantic_duplicate
+        from app.models import NewsArticle, ArticleStatus
+        from datetime import datetime, timezone
+        
+        # Add a mock published article
+        doc_ref = db.collection("news_articles").document()
+        article = NewsArticle(
+            id=doc_ref.id,
+            source_id="source-1",
+            url_hash="hash-1",
+            original_url="https://source1.com/modi",
+            raw_title="PM Modi visits Bengaluru to launch terminal",
+            title_en="PM Modi visits Bengaluru to launch terminal",
+            status=ArticleStatus.PUBLISHED.value,
+            published_at=datetime.now(timezone.utc)
+        )
+        doc_ref.set(article.model_dump(exclude={"id"}))
+        
+        # This title has high overlap (modi, Bengaluru, launch, terminal)
+        title_similar = "Narendra Modi inaugurates Bengaluru airport terminal today"
+        is_dup, match = check_semantic_duplicate(db, title_similar, threshold=0.3)
+        assert is_dup is True
+        assert "PM Modi visits" in match
+        
+        # This title is completely different
+        title_different = "Gold prices drop in Mumbai jewelry market"
+        is_dup, match = check_semantic_duplicate(db, title_different)
+        assert is_dup is False
+        assert match is None
+
+    def test_batch_check_seen_articles(self, db):
+        from app.services.dedup import batch_check_seen_articles, url_hash
+        from app.models import NewsArticle, ArticleStatus
+        from datetime import datetime, timezone
+        
+        # Add a mock published article
+        doc_ref = db.collection("news_articles").document()
+        article = NewsArticle(
+            id=doc_ref.id,
+            source_id="source-1",
+            url_hash=url_hash("https://source1.com/story-1"),
+            dedup_key=url_hash("https://source1.com/story-1"),
+            original_url="https://source1.com/story-1",
+            raw_title="Some Story",
+            status=ArticleStatus.PUBLISHED.value,
+            published_at=datetime.now(timezone.utc)
+        )
+        doc_ref.set(article.model_dump(exclude={"id"}))
+        
+        # Test batch check
+        raw_list = [
+            {"source_id": "source-1", "original_url": "https://source1.com/story-1", "raw_title": "Some Story"},
+            {"source_id": "source-1", "original_url": "https://source1.com/story-2", "raw_title": "New Story"}
+        ]
+        
+        seen_set = batch_check_seen_articles(db, raw_list)
+        assert url_hash("https://source1.com/story-1") in seen_set
+        assert url_hash("https://source1.com/story-2") not in seen_set
+
 
 class TestCleaner:
     def test_strip_html(self):

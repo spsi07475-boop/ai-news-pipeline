@@ -118,3 +118,22 @@ def test_pipeline_handles_translation_failure_gracefully(mock_translate_article,
     assert saved_article.status == ArticleStatus.FAILED
     assert "Translation failed" in saved_article.error_message
     assert stats.get("failed") == 1
+
+
+@patch("app.services.translator._translate_deepl")
+@patch("app.services.translator._translate_google_free")
+def test_translate_deepl_fallback_to_google_free(mock_google, mock_deepl, monkeypatch):
+    from app.config import settings
+    monkeypatch.setattr(settings, "translation_provider", "deepl")
+    
+    # DeepL raises TranslationError (e.g. quota exceeded)
+    mock_deepl.side_effect = TranslationError("DeepL quota exceeded")
+    # Google Translate succeeds
+    mock_google.return_value = "Google Translated text"
+    
+    translated, provider = translate_to_english("ಕನ್ನಡ ಲೇಖನ", source_lang="kn")
+    
+    assert translated == "Google Translated text"
+    assert provider == "deepl_fallback_google"
+    mock_deepl.assert_called_once()
+    mock_google.assert_called_once()
