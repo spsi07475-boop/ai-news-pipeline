@@ -17,7 +17,6 @@ export default function Feed() {
   const sectionRefs = useRef([]);
   const activeIndexRef = useRef(0);
   const scrollLockRef = useRef(false);
-  const touchStartYRef = useRef(null);
 
   const loadFeed = useCallback(async ({ refresh = false } = {}) => {
     if (refresh) setRefreshing(true);
@@ -75,30 +74,7 @@ export default function Feed() {
     );
   }, [articles.length]);
 
-  const handleWheel = useCallback(
-    (event) => {
-      if (Math.abs(event.deltaY) < 8) return;
-      event.preventDefault();
-      scrollToArticle(activeIndexRef.current + (event.deltaY > 0 ? 1 : -1));
-    },
-    [scrollToArticle]
-  );
 
-  const handleTouchStart = useCallback((event) => {
-    touchStartYRef.current = event.touches[0]?.clientY ?? null;
-  }, []);
-
-  const handleTouchEnd = useCallback(
-    (event) => {
-      if (touchStartYRef.current === null) return;
-      const endY = event.changedTouches[0]?.clientY ?? touchStartYRef.current;
-      const delta = touchStartYRef.current - endY;
-      touchStartYRef.current = null;
-      if (Math.abs(delta) < 24) return;
-      scrollToArticle(activeIndexRef.current + (delta > 0 ? 1 : -1));
-    },
-    [scrollToArticle]
-  );
 
   const handleKeyDown = useCallback(
     (event) => {
@@ -147,9 +123,6 @@ export default function Feed() {
       ref={containerRef}
       tabIndex={0}
       onScroll={handleScroll}
-      onWheel={handleWheel}
-      onTouchStart={handleTouchStart}
-      onTouchEnd={handleTouchEnd}
       onKeyDown={handleKeyDown}
       className="h-[calc(100dvh-4rem)] overflow-y-auto overscroll-contain snap-y snap-mandatory bg-patrika-paper text-patrika-ink outline-none dark:bg-patrika-dark dark:text-white md:h-[calc(100dvh-4rem)]"
     >

@@ -28,7 +28,12 @@ logger = logging.getLogger(__name__)
 
 def detect_language(text: str) -> str:
     """Return BCP-47 language code; falls back to 'en' on failure."""
-    if not text or len(text.strip()) < 20:
+    if not text:
+        return "en"
+    # Proactive Kannada script check to handle short text and mixed content
+    if any('\u0c80' <= c <= '\u0cff' for c in text):
+        return "kn"
+    if len(text.strip()) < 20:
         return "en"
     try:
         return detect(text)
@@ -243,24 +248,33 @@ def translate_article(article: dict) -> dict:
     Returns updated copy.
     """
     out = dict(article)
-    detect_text = out.get("clean_content") or out.get("clean_title") or ""
-    lang = detect_language(detect_text)
-    out["detected_language"] = lang
+    clean_title = out.get("clean_title", "")
+    clean_content = out.get("clean_content", "")
 
-    if lang != "en":
-        title_en, provider = translate_to_english(out.get("clean_title", ""), lang)
-        content_en, _ = (
-            translate_to_english(out.get("clean_content", ""), lang)
-            if out.get("clean_content")
-            else ("", provider)
-        )
+    title_lang = detect_language(clean_title)
+    content_lang = detect_language(clean_content)
+
+    out["detected_language"] = "kn" if (title_lang == "kn" or content_lang == "kn") else "en"
+
+    provider = "passthrough"
+
+    # Translate title if not English
+    if title_lang != "en":
+        title_en, title_provider = translate_to_english(clean_title, title_lang)
         out["title_en"] = title_en
-        out["content_en"] = content_en
-        out["translation_provider"] = provider
+        provider = title_provider
     else:
-        out["title_en"] = out.get("clean_title", "")
-        out["content_en"] = out.get("clean_content", "")
-        out["translation_provider"] = "passthrough"
+        out["title_en"] = clean_title
 
+    # Translate content if not English
+    if content_lang != "en":
+        content_en, content_provider = translate_to_english(clean_content, content_lang)
+        out["content_en"] = content_en
+        if provider == "passthrough":
+            provider = content_provider
+    else:
+        out["content_en"] = clean_content
+
+    out["translation_provider"] = provider
     return out
 
