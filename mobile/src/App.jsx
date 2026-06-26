@@ -1,6 +1,6 @@
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import AppHeader from "./components/AppHeader";
-import AppUpdateBanner from "./components/AppUpdateBanner";
+import AppUpdateModal from "./components/AppUpdateModal";
 import BottomNav from "./components/BottomNav";
 import OfflineBanner from "./components/OfflineBanner";
 import { useAppUpdate } from "./hooks/useAppUpdate";
@@ -45,7 +45,7 @@ export default function App() {
           <Route path="*" element={<Home />} />
         </Routes>
       </main>
-      <AppUpdateBanner update={update} onRefresh={reloadForUpdate} onDismiss={dismissUpdate} />
+      <AppUpdateModal update={update} onUpdate={reloadForUpdate} onDismiss={dismissUpdate} />
       {!isSplash && <BottomNav />}
     </div>
   );

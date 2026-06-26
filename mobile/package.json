@@ -2,6 +2,8 @@
   "name": "samaya-patrika",
   "private": true,
   "version": "1.1.0",
+  "releaseNotes": "Fixed Kannada news title translation and improved scrolling smoothness.",
+  "mandatoryUpdate": false,
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
