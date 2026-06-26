@@ -7,12 +7,13 @@ APScheduler configuration for the News Automation Pipeline.
 import logging
 import os
 import sys
+from datetime import datetime, timedelta, timezone
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.events import EVENT_JOB_EXECUTED, EVENT_JOB_ERROR, EVENT_JOB_MISSED
 from google.cloud import firestore
 from app.config import settings
 from app.database import get_firestore_client, ping_db, query_to_list_with_timeout
-from app.models import SchedulerLog
+from app.models import RunStatus, SchedulerLog
 from app.services.maintenance import cleanup_old_records
 from app.services.pipeline import run_pipeline
 from app.services.backup import backup_firestore_to_drive, backup_firestore_to_github
@@ -83,6 +84,18 @@ class FileLock:
 scheduler_lock = FileLock("scheduler.lock")
 
 
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _aware(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
 def _detect_multiple_workers() -> bool:
     for i, arg in enumerate(sys.argv):
         if arg in ("--workers", "-w"):
@@ -123,6 +136,106 @@ def _database_ready_for_job(job_id: str) -> bool:
         job_id,
     )
     return False
+
+
+def _recover_stale_pipeline_runs(db: firestore.Client) -> int:
+    """Mark old running pipeline records as failed after a process crash/restart."""
+    now = _utcnow()
+    stale_after = timedelta(minutes=max(settings.collection_interval_minutes * 2, 60))
+    recovered = 0
+
+    try:
+        docs = query_to_list_with_timeout(
+            db.collection("pipeline_runs")
+            .where(filter=firestore.FieldFilter("status", "==", RunStatus.RUNNING.value))
+        )
+    except Exception as exc:
+        logger.warning("Could not inspect stale pipeline runs during scheduler startup: %s", exc)
+        return 0
+
+    for doc in docs:
+        data = doc.to_dict() or {}
+        started_at = _aware(data.get("started_at"))
+        if not started_at or now - started_at <= stale_after:
+            continue
+
+        doc.reference.update({
+            "status": RunStatus.FAILED.value,
+            "finished_at": now,
+            "error_message": (
+                "Marked failed on scheduler startup because the service restarted "
+                "while this pipeline run was still marked running."
+            ),
+        })
+        recovered += 1
+
+    if recovered:
+        logger.warning("Recovered %d stale running pipeline run(s) after startup.", recovered)
+        _log_scheduler_event(
+            "news_pipeline",
+            "recovered",
+            f"Marked {recovered} stale running pipeline run(s) as failed after startup.",
+        )
+    return recovered
+
+
+def _pipeline_catchup_due(db: firestore.Client) -> bool:
+    """Return True when the service missed a scheduled collection window."""
+    now = _utcnow()
+    due_after = timedelta(minutes=max(settings.collection_interval_minutes, 1))
+
+    try:
+        docs = query_to_list_with_timeout(
+            db.collection("pipeline_runs")
+            .order_by("started_at", direction=firestore.Query.DESCENDING)
+            .limit(10)
+        )
+    except Exception as exc:
+        logger.warning("Could not inspect recent pipeline runs during scheduler startup: %s", exc)
+        return False
+
+    for doc in docs:
+        data = doc.to_dict() or {}
+        status = data.get("status")
+        started_at = _aware(data.get("started_at"))
+
+        if status == RunStatus.RUNNING.value and started_at and now - started_at <= due_after:
+            logger.info("Skipping startup catch-up because a recent pipeline run is already active.")
+            return False
+
+        if status in (RunStatus.SUCCESS.value, RunStatus.PARTIAL.value):
+            finished_at = _aware(data.get("finished_at")) or started_at
+            return finished_at is None or now - finished_at >= due_after
+
+    return True
+
+
+def _schedule_startup_catchup() -> None:
+    if _is_testing() or not _database_ready_for_job("news_pipeline_startup_check"):
+        return
+
+    db = get_firestore_client()
+    _recover_stale_pipeline_runs(db)
+
+    if not _pipeline_catchup_due(db):
+        return
+
+    run_date = _utcnow() + timedelta(seconds=15)
+    scheduler.add_job(
+        _scheduled_pipeline,
+        trigger="date",
+        run_date=run_date,
+        id="news_pipeline_startup_catchup",
+        replace_existing=True,
+        misfire_grace_time=300,
+    )
+    _log_scheduler_event(
+        "news_pipeline_startup_catchup",
+        "scheduled",
+        "Scheduled one startup catch-up pipeline run after service restart.",
+        run_date,
+    )
+    logger.warning("Startup catch-up pipeline run scheduled for %s.", run_date.isoformat())
 
 
 def _scheduled_pipeline() -> None:
@@ -255,6 +368,7 @@ def start_scheduler() -> None:
             "Scheduler started – pipeline every %d min.",
             settings.collection_interval_minutes,
         )
+        _schedule_startup_catchup()
 
 
 def shutdown_scheduler() -> None:
