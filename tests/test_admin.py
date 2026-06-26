@@ -49,13 +49,22 @@ def test_admin_scheduler_status(client):
     assert "running" in data
     assert "jobs" in data
 
+def test_admin_public_when_auth_not_required(client, monkeypatch):
+    monkeypatch.setattr(security_settings, "admin_auth_required", False)
+    monkeypatch.setattr(security_settings, "api_key", "secret-admin-key")
+
+    response = client.get("/api/v1/admin/dashboard")
+    assert response.status_code == 200
+
 def test_admin_requires_api_key_when_configured(client, monkeypatch):
+    monkeypatch.setattr(security_settings, "admin_auth_required", True)
     monkeypatch.setattr(security_settings, "api_key", "secret-admin-key")
 
     response = client.get("/api/v1/admin/dashboard")
     assert response.status_code == 401
 
 def test_admin_accepts_x_api_key(client, monkeypatch):
+    monkeypatch.setattr(security_settings, "admin_auth_required", True)
     monkeypatch.setattr(security_settings, "api_key", "secret-admin-key")
 
     response = client.get(
@@ -65,6 +74,7 @@ def test_admin_accepts_x_api_key(client, monkeypatch):
     assert response.status_code == 200
 
 def test_admin_accepts_bearer_api_key(client, monkeypatch):
+    monkeypatch.setattr(security_settings, "admin_auth_required", True)
     monkeypatch.setattr(security_settings, "api_key", "secret-admin-key")
 
     response = client.get(
@@ -75,6 +85,7 @@ def test_admin_accepts_bearer_api_key(client, monkeypatch):
 
 
 def test_admin_login_returns_session_token(client, monkeypatch):
+    monkeypatch.setattr(security_settings, "admin_auth_required", True)
     monkeypatch.setattr(security_settings, "api_key", "server-side-key")
     monkeypatch.setattr(security_settings, "admin_username", "manager")
     monkeypatch.setattr(security_settings, "admin_password", "strong-password")

@@ -86,6 +86,9 @@ def require_admin_api_key(
     authorization: str | None = Header(default=None),
 ) -> None:
     """Require API key auth for admin routes."""
+    if not settings.admin_auth_required:
+        return
+
     if not settings.api_key:
         if settings.app_env == "production":
             raise HTTPException(

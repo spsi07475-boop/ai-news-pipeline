@@ -2,14 +2,13 @@ import React, { useState, useEffect, useCallback } from "react";
 import { 
   Plus, Edit, Trash2, Check, X, BarChart3, Layers, Activity, 
   Play, Bell, RefreshCw, Save, Trash, AlertTriangle, Sparkles, CheckCircle2, XCircle,
-  LogOut, Lock
 } from "lucide-react";
 import { CATEGORIES } from "../constants";
 import { 
   getAdminDashboard, getLatestNews, createAdminArticle, 
   updateAdminArticle, deleteAdminArticle, getReviewQueue, 
   approveQueueArticle, rejectQueueArticle, triggerEditorialRefresh,
-  toggleBreakingNews, loginAdmin, clearAdminSession, hasAdminSession
+  toggleBreakingNews
 } from "../services/newsApi";
 
 export default function AdminDashboard() {
@@ -18,10 +17,6 @@ export default function AdminDashboard() {
   const [queueItems, setQueueItems] = useState([]);
   const [metrics, setMetrics] = useState(null);
   const [sourceHealth, setSourceHealth] = useState(null);
-  const [isAuthenticated, setIsAuthenticated] = useState(hasAdminSession());
-  const [loginUsername, setLoginUsername] = useState("admin");
-  const [loginPassword, setLoginPassword] = useState("");
-  const [loginLoading, setLoginLoading] = useState(false);
   
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -82,33 +77,8 @@ export default function AdminDashboard() {
   }, [loadArticles, loadQueue, loadMetrics]);
 
   useEffect(() => {
-    if (isAuthenticated) {
-      initData();
-    }
-  }, [initData, isAuthenticated]);
-
-  const handleLogin = async (event) => {
-    event.preventDefault();
-    setLoginLoading(true);
-    setError("");
-    try {
-      await loginAdmin(loginUsername.trim(), loginPassword);
-      setLoginPassword("");
-      setIsAuthenticated(true);
-    } catch (err) {
-      setError("Invalid admin username or password.");
-    } finally {
-      setLoginLoading(false);
-    }
-  };
-
-  const handleLogout = () => {
-    clearAdminSession();
-    setIsAuthenticated(false);
-    setMetrics(null);
-    setSourceHealth(null);
-    setQueueItems([]);
-  };
+    initData();
+  }, [initData]);
 
   const handleRefresh = async () => {
     setRefreshing(true);
@@ -262,67 +232,6 @@ export default function AdminDashboard() {
     }
   };
 
-  if (!isAuthenticated) {
-    return (
-      <div className="mx-auto flex min-h-[70dvh] max-w-md items-center px-4 py-8">
-        <form
-          onSubmit={handleLogin}
-          className="w-full border border-patrika-line bg-white p-6 shadow-sm dark:border-ink-800 dark:bg-ink-900"
-        >
-          <div className="mb-6 flex items-center gap-3">
-            <div className="flex h-11 w-11 items-center justify-center bg-patrika-navy text-white">
-              <Lock className="h-5 w-5" />
-            </div>
-            <div>
-              <h1 className="font-editorial text-2xl font-black text-patrika-ink dark:text-white">
-                Admin Sign In
-              </h1>
-              <p className="text-sm text-ink-600 dark:text-ink-300">Samaya Patrika control panel</p>
-            </div>
-          </div>
-
-          {error && (
-            <div className="mb-4 border border-red-300 bg-red-50 p-3 text-sm font-semibold text-red-900 dark:border-red-900/30 dark:bg-red-950/20 dark:text-red-300">
-              {error}
-            </div>
-          )}
-
-          <label className="mb-4 block">
-            <span className="mb-2 block text-sm font-bold text-ink-700 dark:text-ink-200">Username</span>
-            <input
-              value={loginUsername}
-              onChange={(event) => setLoginUsername(event.target.value)}
-              autoComplete="username"
-              className="w-full border border-patrika-line bg-white px-3 py-3 text-sm text-patrika-ink dark:border-ink-700 dark:bg-ink-950 dark:text-white"
-              required
-            />
-          </label>
-
-          <label className="mb-5 block">
-            <span className="mb-2 block text-sm font-bold text-ink-700 dark:text-ink-200">Password</span>
-            <input
-              type="password"
-              value={loginPassword}
-              onChange={(event) => setLoginPassword(event.target.value)}
-              autoComplete="current-password"
-              className="w-full border border-patrika-line bg-white px-3 py-3 text-sm text-patrika-ink dark:border-ink-700 dark:bg-ink-950 dark:text-white"
-              required
-            />
-          </label>
-
-          <button
-            type="submit"
-            disabled={loginLoading}
-            className="flex w-full items-center justify-center gap-2 bg-patrika-navy px-4 py-3 text-sm font-bold text-white transition hover:bg-patrika-blue disabled:opacity-60"
-          >
-            {loginLoading ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Lock className="h-4 w-4" />}
-            Sign In
-          </button>
-        </form>
-      </div>
-    );
-  }
-
   return (
     <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6 lg:px-8">
       {/* Admin Title Block */}
@@ -355,13 +264,6 @@ export default function AdminDashboard() {
           >
             <Sparkles className={`h-4 w-4 ${refreshRunning ? "animate-spin" : ""}`} />
             Refresh Stories
-          </button>
-          <button
-            onClick={handleLogout}
-            className="flex items-center gap-2 rounded-lg border border-patrika-line bg-white px-4 py-2.5 text-sm font-bold text-ink-700 hover:border-red-400 hover:text-red-600 dark:border-ink-700 dark:bg-ink-900 dark:text-ink-100"
-          >
-            <LogOut className="h-4 w-4" />
-            Sign Out
           </button>
         </div>
       </div>

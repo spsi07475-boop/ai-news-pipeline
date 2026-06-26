@@ -25,6 +25,8 @@ services:
         value: 20
       - key: CORS_ORIGINS
         value: "http://localhost,https://localhost,capacitor://localhost"
+      - key: ADMIN_AUTH_REQUIRED
+        value: false
       - key: TRANSLATION_PROVIDER
         value: deepl
       - key: SUMMARIZER_PROVIDER
@@ -40,12 +42,6 @@ services:
       - key: GITHUB_BACKUP_REPO
         value: spsi07475-boop/news-pipeline-backups
       - key: API_KEY
-        generateValue: true
-      - key: ADMIN_USERNAME
-        value: admin
-      - key: ADMIN_PASSWORD
-        sync: false
-      - key: ADMIN_SESSION_SECRET
         generateValue: true
       - key: FIREBASE_PROJECT_ID
         sync: false

@@ -60,22 +60,26 @@ def validate_startup() -> None:
         logger.critical(err_msg)
         raise RuntimeError(err_msg)
 
-    if not _has_value(settings.api_key) or _is_placeholder(settings.api_key):
+    admin_auth_required = getattr(settings, "admin_auth_required", False) is True
+
+    if admin_auth_required and (not _has_value(settings.api_key) or _is_placeholder(settings.api_key)):
         err_msg = "Startup failed: API_KEY must be set to a non-placeholder value in production"
         logger.critical(err_msg)
         raise RuntimeError(err_msg)
 
-    if not _has_value(settings.admin_username):
+    if admin_auth_required and not _has_value(settings.admin_username):
         err_msg = "Startup failed: ADMIN_USERNAME must be set in production"
         logger.critical(err_msg)
         raise RuntimeError(err_msg)
 
-    if not _has_value(settings.admin_password) or _is_placeholder(settings.admin_password):
+    if admin_auth_required and (not _has_value(settings.admin_password) or _is_placeholder(settings.admin_password)):
         err_msg = "Startup failed: ADMIN_PASSWORD must be set to a non-placeholder value in production"
         logger.critical(err_msg)
         raise RuntimeError(err_msg)
 
-    if not _has_value(settings.admin_session_secret) or _is_placeholder(settings.admin_session_secret):
+    if admin_auth_required and (
+        not _has_value(settings.admin_session_secret) or _is_placeholder(settings.admin_session_secret)
+    ):
         err_msg = "Startup failed: ADMIN_SESSION_SECRET must be set to a non-placeholder value in production"
         logger.critical(err_msg)
         raise RuntimeError(err_msg)

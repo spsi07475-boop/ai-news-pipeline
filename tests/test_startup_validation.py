@@ -86,6 +86,7 @@ def test_startup_validation_requires_api_key():
             mock_settings.log_path = "app.log"
             mock_settings.collection_interval_minutes = 15
             mock_settings.debug = False
+            mock_settings.admin_auth_required = True
             mock_settings.api_key = "change_this_in_production"
             mock_settings.admin_username = "admin"
             mock_settings.admin_password = "test-admin-password"

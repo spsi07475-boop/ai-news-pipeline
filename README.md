@@ -52,16 +52,18 @@ Set `ENABLE_SCHEDULER=false` for one-off local debugging.
 When `APP_ENV=production`, startup validation fails unless:
 
 - `DEBUG=false`
-- `API_KEY` is set to a real non-placeholder value
-- `ADMIN_USERNAME`, `ADMIN_PASSWORD`, and `ADMIN_SESSION_SECRET` are set
+- if `ADMIN_AUTH_REQUIRED=true`, `API_KEY`, `ADMIN_USERNAME`, `ADMIN_PASSWORD`, and `ADMIN_SESSION_SECRET` are set
 - `CORS_ORIGINS` contains explicit frontend origins, not `*`
 - Firebase credentials are valid and Firestore is reachable
 - selected AI providers have their required keys
 - `COLLECTION_INTERVAL_MINUTES` is positive
 - `LOG_PATH` is writable
 
-Admin apps should sign in through `POST /api/v1/admin/auth/login` and then send
-the returned short-lived token as `Authorization: Bearer <token>`.
+For the APK-only setup, `ADMIN_AUTH_REQUIRED=false` keeps the admin APK opening
+directly without a login page. If you later publish admin access more widely,
+set `ADMIN_AUTH_REQUIRED=true`; admin apps can then sign in through
+`POST /api/v1/admin/auth/login` and send the returned short-lived token as
+`Authorization: Bearer <token>`.
 
 The server-side `API_KEY` remains available only for private scripts, Swagger
 testing, and emergency admin access. Do not put it in the APK or frontend code.
@@ -89,7 +91,6 @@ Before the first deploy, fill these Render environment variables:
 - `FIREBASE_PROJECT_ID`
 - `FIREBASE_CLIENT_EMAIL`
 - `FIREBASE_PRIVATE_KEY`
-- `ADMIN_PASSWORD`
 - `DEEPL_API_KEY` when `TRANSLATION_PROVIDER=deepl`
 - `GROQ_API_KEY` when `SUMMARIZER_PROVIDER=gemma`
 - `GITHUB_BACKUP_TOKEN`
@@ -102,8 +103,8 @@ https://<your-render-service>.onrender.com/health
 https://<your-render-service>.onrender.com/api/v1/news/
 ```
 
-Public news endpoints do not require credentials. Admin endpoints require either
-a login session token or the private server-side `API_KEY`.
+Public news endpoints do not require credentials. With the APK-only default,
+admin endpoints are also open because `ADMIN_AUTH_REQUIRED=false`.
 
 ## APK App Integration
 
