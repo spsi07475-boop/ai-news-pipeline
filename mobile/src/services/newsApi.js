@@ -6,7 +6,29 @@
  */
 
 const BASE = (import.meta.env.VITE_NEWS_API_BASE_URL || "").replace(/\/$/, "");
-const KEY = import.meta.env.VITE_NEWS_API_KEY || "";
+const ADMIN_SESSION_KEY = "samaya_admin_session";
+
+function getAdminSession() {
+  try {
+    const raw = window.localStorage.getItem(ADMIN_SESSION_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function setAdminSession(session) {
+  window.localStorage.setItem(ADMIN_SESSION_KEY, JSON.stringify(session));
+}
+
+export function clearAdminSession() {
+  window.localStorage.removeItem(ADMIN_SESSION_KEY);
+}
+
+export function hasAdminSession() {
+  const session = getAdminSession();
+  return Boolean(session?.access_token && session?.expires_at && session.expires_at * 1000 > Date.now());
+}
 
 // ── Field adapter ──────────────────────────────────────────────────────────
 function adapt(a) {
@@ -54,8 +76,9 @@ async function apiFetch(path, options = {}) {
     headers["Content-Type"] = "application/json";
   }
   
-  if (KEY) {
-    headers["X-API-Key"] = KEY;
+  const session = getAdminSession();
+  if (path.startsWith("/api/v1/admin") && session?.access_token) {
+    headers.Authorization = `Bearer ${session.access_token}`;
   }
   
   const res = await fetch(`${BASE}${path}`, {
@@ -64,12 +87,24 @@ async function apiFetch(path, options = {}) {
   });
   
   if (!res.ok) {
+    if (res.status === 401) {
+      clearAdminSession();
+    }
     const errText = await res.text().catch(() => "");
     throw new Error(errText || `Unable to load stories (${res.status}).`);
   }
   
   if (res.status === 204) return null;
   return res.json();
+}
+
+export async function loginAdmin(username, password) {
+  const data = await apiFetch("/api/v1/admin/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ username, password }),
+  });
+  setAdminSession(data);
+  return data;
 }
 
 // ── Public News Endpoints ──────────────────────────────────────────────────

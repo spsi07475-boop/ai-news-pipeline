@@ -29,6 +29,8 @@ mobile/dist/
 mobile/android/
 mobile/ios/
 mobile/.env
+mobile/.env.admin
+mobile/.env.user
 mobile/.env.local
 mobile/.env.preview
 # Design mockup screenshots — kept locally, not in git

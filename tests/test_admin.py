@@ -72,3 +72,38 @@ def test_admin_accepts_bearer_api_key(client, monkeypatch):
         headers={"Authorization": "Bearer secret-admin-key"},
     )
     assert response.status_code == 200
+
+
+def test_admin_login_returns_session_token(client, monkeypatch):
+    monkeypatch.setattr(security_settings, "api_key", "server-side-key")
+    monkeypatch.setattr(security_settings, "admin_username", "manager")
+    monkeypatch.setattr(security_settings, "admin_password", "strong-password")
+    monkeypatch.setattr(security_settings, "admin_session_secret", "session-secret")
+
+    login = client.post(
+        "/api/v1/admin/auth/login",
+        json={"username": "manager", "password": "strong-password"},
+    )
+
+    assert login.status_code == 200
+    token = login.json()["access_token"]
+    assert token
+
+    response = client.get(
+        "/api/v1/admin/dashboard",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert response.status_code == 200
+
+
+def test_admin_login_rejects_wrong_password(client, monkeypatch):
+    monkeypatch.setattr(security_settings, "admin_username", "manager")
+    monkeypatch.setattr(security_settings, "admin_password", "strong-password")
+    monkeypatch.setattr(security_settings, "admin_session_secret", "session-secret")
+
+    response = client.post(
+        "/api/v1/admin/auth/login",
+        json={"username": "manager", "password": "wrong-password"},
+    )
+
+    assert response.status_code == 401

@@ -17,7 +17,7 @@ from fastapi.responses import JSONResponse
 import httpx
 
 from app.config import settings
-from app.routers import news, pipeline, admin, notification
+from app.routers import news, pipeline, admin, admin_auth, notification
 from app.schemas import HealthResponse
 from app.services.scheduler import start_scheduler, shutdown_scheduler
 from app.database import MockFirestoreClient, get_database_runtime_status, get_firestore_client, query_to_list_with_timeout
@@ -109,6 +109,7 @@ async def _unhandled(request: Request, exc: Exception) -> JSONResponse:
 
 app.include_router(pipeline.router, prefix="/api/v1")
 app.include_router(news.router, prefix="/api/v1")
+app.include_router(admin_auth.router, prefix="/api/v1")
 app.include_router(admin.router, prefix="/api/v1/admin")
 app.include_router(notification.router, prefix="/api/v1/notifications")
 

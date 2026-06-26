@@ -1,7 +1,9 @@
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import AppHeader from "./components/AppHeader";
+import AppUpdateBanner from "./components/AppUpdateBanner";
 import BottomNav from "./components/BottomNav";
 import OfflineBanner from "./components/OfflineBanner";
+import { useAppUpdate } from "./hooks/useAppUpdate";
 import { useOnlineStatus } from "./hooks/useOnlineStatus";
 import { useTheme } from "./hooks/useTheme";
 import About from "./pages/About";
@@ -18,6 +20,7 @@ import AdminDashboard from "./pages/AdminDashboard";
 export default function App() {
   const isOnline = useOnlineStatus();
   const { theme, toggleTheme } = useTheme();
+  const { update, dismissUpdate, reloadForUpdate } = useAppUpdate();
   const location = useLocation();
 
   const isSplash = location.pathname === "/";
@@ -42,6 +45,7 @@ export default function App() {
           <Route path="*" element={<Home />} />
         </Routes>
       </main>
+      <AppUpdateBanner update={update} onRefresh={reloadForUpdate} onDismiss={dismissUpdate} />
       {!isSplash && <BottomNav />}
     </div>
   );

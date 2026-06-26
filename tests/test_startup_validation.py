@@ -10,6 +10,9 @@ def test_startup_validation_success():
             mock_settings.collection_interval_minutes = 15
             mock_settings.debug = False
             mock_settings.api_key = "test-production-key"
+            mock_settings.admin_username = "admin"
+            mock_settings.admin_password = "test-admin-password"
+            mock_settings.admin_session_secret = "test-session-secret"
             mock_settings.cors_origin_list = ["https://example.com"]
             mock_settings.translation_provider = "google_free"
             mock_settings.summarizer_provider = "local"
@@ -24,6 +27,9 @@ def test_startup_validation_defers_database_check():
             mock_settings.collection_interval_minutes = 15
             mock_settings.debug = False
             mock_settings.api_key = "test-production-key"
+            mock_settings.admin_username = "admin"
+            mock_settings.admin_password = "test-admin-password"
+            mock_settings.admin_session_secret = "test-session-secret"
             mock_settings.cors_origin_list = ["https://example.com"]
             mock_settings.translation_provider = "google_free"
             mock_settings.summarizer_provider = "local"
@@ -37,6 +43,9 @@ def test_startup_validation_invalid_scheduler():
             mock_settings.log_path = "app.log"
             mock_settings.debug = False
             mock_settings.api_key = "test-production-key"
+            mock_settings.admin_username = "admin"
+            mock_settings.admin_password = "test-admin-password"
+            mock_settings.admin_session_secret = "test-session-secret"
             mock_settings.cors_origin_list = ["https://example.com"]
             
             with pytest.raises(RuntimeError) as exc_info:
@@ -61,6 +70,9 @@ def test_startup_validation_rejects_debug_in_production():
             mock_settings.collection_interval_minutes = 15
             mock_settings.debug = True
             mock_settings.api_key = "test-production-key"
+            mock_settings.admin_username = "admin"
+            mock_settings.admin_password = "test-admin-password"
+            mock_settings.admin_session_secret = "test-session-secret"
             mock_settings.cors_origin_list = ["https://example.com"]
 
             with pytest.raises(RuntimeError) as exc_info:
@@ -75,6 +87,9 @@ def test_startup_validation_requires_api_key():
             mock_settings.collection_interval_minutes = 15
             mock_settings.debug = False
             mock_settings.api_key = "change_this_in_production"
+            mock_settings.admin_username = "admin"
+            mock_settings.admin_password = "test-admin-password"
+            mock_settings.admin_session_secret = "test-session-secret"
             mock_settings.cors_origin_list = ["https://example.com"]
 
             with pytest.raises(RuntimeError) as exc_info:
@@ -89,6 +104,9 @@ def test_startup_validation_requires_explicit_cors_origins():
             mock_settings.collection_interval_minutes = 15
             mock_settings.debug = False
             mock_settings.api_key = "test-production-key"
+            mock_settings.admin_username = "admin"
+            mock_settings.admin_password = "test-admin-password"
+            mock_settings.admin_session_secret = "test-session-secret"
             mock_settings.cors_origin_list = ["*"]
 
             with pytest.raises(RuntimeError) as exc_info:
@@ -103,6 +121,9 @@ def test_startup_validation_missing_deepl_key():
             mock_settings.collection_interval_minutes = 15
             mock_settings.debug = False
             mock_settings.api_key = "test-production-key"
+            mock_settings.admin_username = "admin"
+            mock_settings.admin_password = "test-admin-password"
+            mock_settings.admin_session_secret = "test-session-secret"
             mock_settings.cors_origin_list = ["https://example.com"]
             mock_settings.translation_provider = "deepl"
             mock_settings.deepl_api_key = ""
@@ -119,6 +140,9 @@ def test_startup_validation_missing_gemma_key():
             mock_settings.collection_interval_minutes = 15
             mock_settings.debug = False
             mock_settings.api_key = "test-production-key"
+            mock_settings.admin_username = "admin"
+            mock_settings.admin_password = "test-admin-password"
+            mock_settings.admin_session_secret = "test-session-secret"
             mock_settings.cors_origin_list = ["https://example.com"]
             mock_settings.translation_provider = "google_free"
             mock_settings.summarizer_provider = "gemma"

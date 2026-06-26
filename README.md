@@ -53,16 +53,18 @@ When `APP_ENV=production`, startup validation fails unless:
 
 - `DEBUG=false`
 - `API_KEY` is set to a real non-placeholder value
+- `ADMIN_USERNAME`, `ADMIN_PASSWORD`, and `ADMIN_SESSION_SECRET` are set
 - `CORS_ORIGINS` contains explicit frontend origins, not `*`
 - Firebase credentials are valid and Firestore is reachable
 - selected AI providers have their required keys
 - `COLLECTION_INTERVAL_MINUTES` is positive
 - `LOG_PATH` is writable
 
-Admin endpoints accept the admin key through either:
+Admin apps should sign in through `POST /api/v1/admin/auth/login` and then send
+the returned short-lived token as `Authorization: Bearer <token>`.
 
-- `X-API-Key: <key>`
-- `Authorization: Bearer <key>`
+The server-side `API_KEY` remains available only for private scripts, Swagger
+testing, and emergency admin access. Do not put it in the APK or frontend code.
 
 Keep all service-account JSON and provider keys outside the repository. Use
 environment variables or your deployment platform's secret manager.
@@ -73,13 +75,24 @@ The included `render.yaml` is ready for a Render web service. It keeps normal
 deployment settings in source control and marks private values as
 Render-managed secrets.
 
+For APK-only usage, `CORS_ORIGINS` should include Capacitor WebView origins:
+
+```text
+http://localhost,https://localhost,capacitor://localhost
+```
+
+When you publish a separate browser/PWA frontend, replace or extend that list
+with the exact frontend domain.
+
 Before the first deploy, fill these Render environment variables:
 
 - `FIREBASE_PROJECT_ID`
 - `FIREBASE_CLIENT_EMAIL`
 - `FIREBASE_PRIVATE_KEY`
+- `ADMIN_PASSWORD`
 - `DEEPL_API_KEY` when `TRANSLATION_PROVIDER=deepl`
 - `GROQ_API_KEY` when `SUMMARIZER_PROVIDER=gemma`
+- `GITHUB_BACKUP_TOKEN`
 
 
 Render should expose the API over HTTPS. After deployment, verify:
@@ -89,7 +102,8 @@ https://<your-render-service>.onrender.com/health
 https://<your-render-service>.onrender.com/api/v1/news/
 ```
 
-Public news endpoints do not require `API_KEY`. Admin endpoints do require it.
+Public news endpoints do not require credentials. Admin endpoints require either
+a login session token or the private server-side `API_KEY`.
 
 ## APK App Integration
 
@@ -115,9 +129,8 @@ Every successful public response is JSON. The list responses include `total`,
 `title`, `summary`, `category`, `tags`, `image_url`, `is_breaking`,
 `source_name`, `source_domain`, `original_url`, and `published_at`.
 
-For Android, set the app to call HTTPS URLs and do not send the admin
-`API_KEY` from the APK. Keep that key only for your private dashboard/admin
-tools.
+For Android, set the app to call HTTPS URLs. The admin APK must use the login
+flow; never send or bundle the server-side `API_KEY` from the APK.
 
 ## API Endpoints
 
@@ -148,15 +161,25 @@ tools.
 
 ### Backup
 
-Create a Firestore JSON backup and upload it to Google Drive:
+Create a Firestore JSON backup and upload it to GitHub:
 
 ```bash
 python scripts/backup_database.py
 ```
 
-Set both `GOOGLE_DRIVE_FOLDER_ID` and `GOOGLE_DRIVE_CREDENTIALS_JSON` before
-running backups. The scheduled backup job is registered only when both values
-are present.
+By default, backups are configured for:
+
+```text
+spsi07475-boop/news-pipeline-backups
+```
+
+Set `GITHUB_BACKUP_TOKEN` in Render and local `.env`. The token must be able to
+write repository contents. Backup files are written under `backups/` in that
+repo. The scheduled backup job is registered when `GITHUB_BACKUP_REPO` and
+`GITHUB_BACKUP_TOKEN` are present.
+
+Google Drive backup remains supported as a fallback by setting both
+`GOOGLE_DRIVE_FOLDER_ID` and `GOOGLE_DRIVE_CREDENTIALS_JSON`.
 
 ### Restore
 

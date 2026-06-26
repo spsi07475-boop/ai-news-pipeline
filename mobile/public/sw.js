@@ -1,6 +1,7 @@
-const CACHE_NAME = "samaya-patrika-static-v1";
+const CACHE_NAME = "samaya-patrika-static-v2";
 const STATIC_ASSETS = [
   "/",
+  "/app-version.json",
   "/manifest.webmanifest",
   "/icons/icon.svg",
   "/icons/icon-192.png",
@@ -19,6 +20,12 @@ self.addEventListener("activate", (event) => {
       .then((keys) => Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key))))
   );
   self.clients.claim();
+});
+
+self.addEventListener("message", (event) => {
+  if (event.data && event.data.type === "SKIP_WAITING") {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener("fetch", (event) => {

@@ -74,6 +74,10 @@ class Settings(BaseSettings):
     api_port: int = 8000
     api_key: str = ""
     cors_origins: str = ""
+    admin_username: str = "admin"
+    admin_password: str = ""
+    admin_session_secret: str = ""
+    admin_session_minutes: int = 480
 
 
     # ── Derived helpers ────────────────────────────────────────────

@@ -22,6 +22,31 @@ from app.database import get_firestore_client
 logger = logging.getLogger(__name__)
 
 SCOPES = ['https://www.googleapis.com/auth/drive.file', 'https://www.googleapis.com/auth/drive.metadata.readonly']
+BACKUP_COLLECTIONS = ["news_articles", "news_sources", "review_queue", "pipeline_runs"]
+
+
+def build_firestore_backup_payload() -> dict:
+    """Create a JSON-serializable Firestore backup payload."""
+    db = get_firestore_client()
+    backup_data = {
+        "_metadata": {
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "source": settings.app_name,
+            "collections": BACKUP_COLLECTIONS,
+        }
+    }
+
+    for col_name in BACKUP_COLLECTIONS:
+        docs = list(db.collection(col_name).stream())
+        backup_data[col_name] = [
+            {
+                "id": doc.id,
+                **(doc.to_dict() or {}),
+            }
+            for doc in docs
+        ]
+
+    return backup_data
 
 def get_drive_service():
     if not settings.google_drive_credentials_json:
@@ -41,16 +66,7 @@ def backup_firestore_to_drive():
         
     try:
         drive_service = get_drive_service()
-        db = get_firestore_client()
-        
-        # Collections to backup
-        collections = ["news_articles", "news_sources", "review_queue", "pipeline_runs"]
-        backup_data = {}
-        
-        for col_name in collections:
-            docs = list(db.collection(col_name).stream())
-            backup_data[col_name] = [doc.to_dict() for doc in docs]
-            
+        backup_data = build_firestore_backup_payload()
         json_data = json.dumps(backup_data, default=str).encode('utf-8')
         
         now_str = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
@@ -91,16 +107,7 @@ def backup_firestore_to_github() -> Optional[str]:
         return None
         
     try:
-        db = get_firestore_client()
-        
-        # Collections to backup
-        collections = ["news_articles", "news_sources", "review_queue", "pipeline_runs"]
-        backup_data = {}
-        
-        for col_name in collections:
-            docs = list(db.collection(col_name).stream())
-            backup_data[col_name] = [doc.to_dict() for doc in docs]
-            
+        backup_data = build_firestore_backup_payload()
         json_data = json.dumps(backup_data, default=str).encode('utf-8')
         encoded_content = base64.b64encode(json_data).decode('utf-8')
         
