@@ -69,6 +69,21 @@ def _sort_key(article: NewsArticle):
     return (getattr(article, "priority", 4), -timestamp)
 
 
+def _language(article: NewsArticle) -> str:
+    return "kn" if str(article.original_language).lower().startswith("kn") else "en"
+
+
+def _matches_language(article: NewsArticle, language: str | None) -> bool:
+    return not language or _language(article) == language
+
+
+def _display_summary(article: NewsArticle) -> str | None:
+    if _language(article) == "kn":
+        text = (article.raw_content or "").strip()
+        return f"{text[:240].rstrip()}…" if len(text) > 240 else text
+    return article.summary
+
+
 def _to_summary(article: NewsArticle, source: NewsSource | None) -> NewsArticleSummary:
     original_published_at = article.original_published_at
     source_published_at = _source_published_at(article)
@@ -77,13 +92,14 @@ def _to_summary(article: NewsArticle, source: NewsSource | None) -> NewsArticleS
     return NewsArticleSummary(
         id=article.id,
         slug=article.slug,
-        title=article.title_en or article.raw_title,
-        summary=article.summary,
+        title=article.raw_title if _language(article) == "kn" else (article.title_en or article.raw_title),
+        summary=_display_summary(article),
         category=article.category,
         tags=article.tags,
         image_url=article.image_url,
         author=article.author,
         is_breaking=article.is_breaking,
+        language=_language(article),
         source_name=source.name if source else "Unknown",
         source_domain=source.domain if source else "unknown",
         source_url=article.original_url,
@@ -102,6 +118,7 @@ def _to_summary(article: NewsArticle, source: NewsSource | None) -> NewsArticleS
 def list_published(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
+    language: str | None = Query(default=None, pattern="^(en|kn)$"),
     db: firestore.Client = Depends(get_db),
 ) -> PaginatedNews:
     def build() -> PaginatedNews:
@@ -109,6 +126,7 @@ def list_published(
         
         docs = query_to_list_with_timeout(query)
         all_items = [model_from_doc(NewsArticle, doc) for doc in docs]
+        all_items = [item for item in all_items if _matches_language(item, language)]
         all_items.sort(key=_sort_key)
         
         total = len(all_items)
@@ -126,7 +144,7 @@ def list_published(
         )
 
     return _with_public_cache(
-        f"news:list:{page}:{page_size}",
+        f"news:list:{page}:{page_size}:{language or 'all'}",
         "list_published",
         build,
         lambda: _empty_page(page, page_size),
@@ -137,17 +155,22 @@ def list_published(
     "/homepage",
     summary="Curated homepage payload",
 )
-def get_homepage(db: firestore.Client = Depends(get_db)) -> dict:
+def get_homepage(
+    language: str | None = Query(default=None, pattern="^(en|kn)$"),
+    db: firestore.Client = Depends(get_db),
+) -> dict:
     def build() -> dict:
         sources = _get_sources_map(db)
         
         breaking_docs = query_to_list_with_timeout(db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).where(filter=firestore.FieldFilter("is_breaking", "==", True)).order_by("published_at", direction=firestore.Query.DESCENDING).limit(20))
         breaking = [model_from_doc(NewsArticle, doc) for doc in breaking_docs]
+        breaking = [item for item in breaking if _matches_language(item, language)]
         breaking.sort(key=_sort_key)
         breaking = breaking[:25]
         
         latest_docs = query_to_list_with_timeout(db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).where(filter=firestore.FieldFilter("is_breaking", "==", False)).order_by("published_at", direction=firestore.Query.DESCENDING).limit(50))
         latest = [model_from_doc(NewsArticle, doc) for doc in latest_docs]
+        latest = [item for item in latest if _matches_language(item, language)]
         latest.sort(key=_sort_key)
         latest = latest[:40]
 
@@ -157,7 +180,7 @@ def get_homepage(db: firestore.Client = Depends(get_db)) -> dict:
         }
 
     return _with_public_cache(
-        "news:homepage",
+        f"news:homepage:{language or 'all'}",
         "get_homepage",
         build,
         lambda: {"breaking": [], "latest": [], "warning": "News database is temporarily unavailable."},
@@ -172,6 +195,7 @@ def get_homepage(db: firestore.Client = Depends(get_db)) -> dict:
 def list_breaking(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
+    language: str | None = Query(default=None, pattern="^(en|kn)$"),
     db: firestore.Client = Depends(get_db),
 ) -> PaginatedNews:
     def build() -> PaginatedNews:
@@ -179,6 +203,7 @@ def list_breaking(
         
         docs = query_to_list_with_timeout(query)
         all_items = [model_from_doc(NewsArticle, doc) for doc in docs]
+        all_items = [item for item in all_items if _matches_language(item, language)]
         all_items.sort(key=_sort_key)
         
         total = len(all_items)
@@ -196,7 +221,7 @@ def list_breaking(
         )
 
     return _with_public_cache(
-        f"news:breaking:{page}:{page_size}",
+        f"news:breaking:{page}:{page_size}:{language or 'all'}",
         "list_breaking",
         build,
         lambda: _empty_page(page, page_size),
@@ -212,6 +237,7 @@ def list_category(
     category: str,
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
+    language: str | None = Query(default=None, pattern="^(en|kn)$"),
     db: firestore.Client = Depends(get_db),
 ) -> PaginatedNews:
     cat_param = category.strip().lower()
@@ -240,6 +266,7 @@ def list_category(
         
         docs = query_to_list_with_timeout(query)
         all_items = [model_from_doc(NewsArticle, doc) for doc in docs]
+        all_items = [item for item in all_items if _matches_language(item, language)]
         all_items.sort(key=_sort_key)
         
         total = len(all_items)
@@ -257,7 +284,7 @@ def list_category(
         )
 
     return _with_public_cache(
-        f"news:category:{cat_param}:{page}:{page_size}",
+        f"news:category:{cat_param}:{page}:{page_size}:{language or 'all'}",
         "list_category",
         build,
         lambda: _empty_page(page, page_size),
@@ -273,6 +300,7 @@ def search_news(
     q: str = Query(..., min_length=2),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
+    language: str | None = Query(default=None, pattern="^(en|kn)$"),
     db: firestore.Client = Depends(get_db),
 ) -> PaginatedNews:
     def build() -> PaginatedNews:
@@ -290,7 +318,9 @@ def search_news(
                 q_lower in str(data.get("raw_content", "")).lower() or
                 q_lower in str(data.get("summary", "")).lower()
             ):
-                matched_items.append(model_from_doc(NewsArticle, doc))
+                article = model_from_doc(NewsArticle, doc)
+                if _matches_language(article, language):
+                    matched_items.append(article)
                 
         matched_items.sort(key=_sort_key)
         
@@ -309,7 +339,7 @@ def search_news(
         )
 
     return _with_public_cache(
-        f"news:search:{q.lower()}:{page}:{page_size}",
+        f"news:search:{q.lower()}:{page}:{page_size}:{language or 'all'}",
         "search_news",
         build,
         lambda: _empty_page(page, page_size),
@@ -344,14 +374,15 @@ def get_article_by_slug(
         return NewsArticleDetail(
             id=article.id,
             slug=article.slug,
-            title=article.title_en or article.raw_title,
-            content=article.content_en,
-            summary=article.summary,
+            title=article.raw_title if _language(article) == "kn" else (article.title_en or article.raw_title),
+            content=article.raw_content if _language(article) == "kn" else (article.content_en or article.raw_content),
+            summary=_display_summary(article),
             category=article.category,
             tags=article.tags,
             image_url=article.image_url,
             author=article.author,
             is_breaking=article.is_breaking,
+            language=_language(article),
             source_name=source.name if source else "Unknown",
             source_domain=source.domain if source else "unknown",
             source_url=article.original_url,

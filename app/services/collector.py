@@ -53,10 +53,12 @@ DEFAULT_FEEDS = [
 
 def seed_sources_if_empty(db: firestore.Client) -> None:
     sources_ref = db.collection("news_sources")
-    docs = list(sources_ref.limit(1).stream())
-    if not docs:
-        logger.info("Database empty. Seeding default NewsSources...")
-        for source_data in DEFAULT_FEEDS:
+    docs = list(sources_ref.stream())
+    existing_feeds = {(doc.to_dict() or {}).get("feed_url") for doc in docs}
+    missing_feeds = [source for source in DEFAULT_FEEDS if source["feed_url"] not in existing_feeds]
+    if missing_feeds:
+        logger.info("Adding %d missing default NewsSource(s)...", len(missing_feeds))
+        for source_data in missing_feeds:
             doc_ref = sources_ref.document()
             source = NewsSource(
                 id=doc_ref.id,

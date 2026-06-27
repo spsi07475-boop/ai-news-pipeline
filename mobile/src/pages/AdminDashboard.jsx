@@ -635,6 +635,8 @@ export default function AdminDashboard() {
                 <input
                   type="text"
                   required
+                  minLength={3}
+                  maxLength={300}
                   placeholder="Insert headlines..."
                   value={formTitle}
                   onChange={(e) => setFormTitle(e.target.value)}
@@ -647,6 +649,7 @@ export default function AdminDashboard() {
                 <textarea
                   placeholder="Short brief of article..."
                   rows={2}
+                  maxLength={1000}
                   value={formSummary}
                   onChange={(e) => setFormSummary(e.target.value)}
                   className="w-full rounded-lg border border-patrika-line bg-transparent p-2.5 text-sm text-patrika-ink focus:border-patrika-blue dark:border-ink-800 dark:text-ink-50"
@@ -658,6 +661,7 @@ export default function AdminDashboard() {
                 <textarea
                   placeholder="Full article content body..."
                   rows={5}
+                  maxLength={50000}
                   value={formContent}
                   onChange={(e) => setFormContent(e.target.value)}
                   className="w-full rounded-lg border border-patrika-line bg-transparent p-2.5 text-sm text-patrika-ink focus:border-patrika-blue dark:border-ink-800 dark:text-ink-50"
@@ -695,6 +699,8 @@ export default function AdminDashboard() {
                   <label className="text-xs font-bold uppercase text-ink-500">Source Agency</label>
                   <input
                     type="text"
+                    required
+                    maxLength={200}
                     value={formSourceName}
                     onChange={(e) => setFormSourceName(e.target.value)}
                     className="w-full rounded-lg border border-patrika-line bg-transparent p-2.5 text-sm text-patrika-ink focus:border-patrika-blue dark:border-ink-800 dark:text-ink-50"

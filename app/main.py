@@ -81,7 +81,7 @@ app = FastAPI(
     title=settings.app_name,
     version="2.0.0",
     description=(
-        "End-to-end news automation pipeline: collect → clean → translate "
+        "End-to-end news automation pipeline: collect → clean → preserve language "
         "→ summarise → categorise → admin review → publish."
     ),
     docs_url="/docs",
@@ -110,6 +110,7 @@ async def _unhandled(request: Request, exc: Exception) -> JSONResponse:
 app.include_router(pipeline.router, prefix="/api/v1")
 app.include_router(news.router, prefix="/api/v1")
 app.include_router(admin_auth.router, prefix="/api/v1")
+app.include_router(admin_auth.users_router, prefix="/api/v1")
 app.include_router(admin.router, prefix="/api/v1/admin")
 app.include_router(notification.router, prefix="/api/v1/notifications")
 

@@ -13,7 +13,7 @@ import re
 import hashlib
 from datetime import datetime, timezone
 from typing import Optional, List
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from google.cloud import firestore
@@ -339,15 +339,15 @@ def send_breaking_notification(db: firestore.Client, title: str, article_id: str
 
 
 class AdminArticlePayload(BaseModel):
-    title: str
-    summary: Optional[str] = ""
-    content: Optional[str] = ""
-    category: Optional[str] = "General"
-    image_url: Optional[str] = ""
-    source_name: Optional[str] = "Self"
-    source_url: Optional[str] = ""
+    title: str = Field(min_length=3, max_length=300)
+    summary: Optional[str] = Field(default="", max_length=1000)
+    content: Optional[str] = Field(default="", max_length=50_000)
+    category: Optional[str] = Field(default="General", max_length=100)
+    image_url: Optional[str] = Field(default="", max_length=2000)
+    source_name: Optional[str] = Field(default="Self", max_length=200)
+    source_url: Optional[str] = Field(default="", max_length=2000)
     is_breaking: bool = False
-    tags: List[str] = []
+    tags: List[str] = Field(default_factory=list, max_length=30)
 
 
 @router.post("/articles")
@@ -374,6 +374,7 @@ def create_article(
         
         now = datetime.now(timezone.utc)
         
+        is_kannada = bool(re.search(r"[\u0C80-\u0CFF]", f"{payload.title} {payload.content or ''}"))
         article_data = {
             "id": article_id,
             "source_id": "admin",
@@ -381,10 +382,11 @@ def create_article(
             "dedup_key": url_hash,
             "original_url": payload.source_url or f"https://samayapatrika.app/article/{slug}",
             "raw_title": payload.title,
-            "title_en": payload.title,
+            "title_en": None if is_kannada else payload.title,
             "raw_content": payload.content,
-            "content_en": payload.content,
-            "summary": payload.summary,
+            "content_en": None if is_kannada else payload.content,
+            "summary": payload.summary if not is_kannada else None,
+            "original_language": "kn" if is_kannada else "en",
             "category": payload.category or "General",
             "tags": payload.tags,
             "image_url": payload.image_url,
@@ -435,12 +437,14 @@ def update_article(
             
         now = datetime.now(timezone.utc)
         
+        is_kannada = bool(re.search(r"[\u0C80-\u0CFF]", f"{payload.title} {payload.content or ''}"))
         update_data = {
             "raw_title": payload.title,
-            "title_en": payload.title,
+            "title_en": None if is_kannada else payload.title,
             "raw_content": payload.content,
-            "content_en": payload.content,
-            "summary": payload.summary,
+            "content_en": None if is_kannada else payload.content,
+            "summary": payload.summary if not is_kannada else None,
+            "original_language": "kn" if is_kannada else "en",
             "category": payload.category or "General",
             "tags": payload.tags,
             "image_url": payload.image_url,

@@ -263,6 +263,7 @@ def client(db, monkeypatch):
     from app.config import settings
     clear_public_news_cache()
     monkeypatch.setattr(settings, "api_key", "")
+    monkeypatch.setattr(settings, "admin_auth_required", False)
     app.dependency_overrides[get_db] = lambda: db
     monkeypatch.setattr(main_module, "get_firestore_client", lambda: db)
     with TestClient(app, raise_server_exceptions=False) as c:

@@ -35,7 +35,7 @@ from app.services.dedup import (
 )
 from app.services.summarizer import process_ai_enrichment
 from app.services.seo import build_seo_metadata, detect_breaking
-from app.services.translator import translate_article, TranslationError
+from app.services.translator import detect_language
 from app.services.monitoring import log_execution_time
 
 
@@ -130,19 +130,17 @@ def _process_article(db: firestore.Client, raw_dict: dict, stats: dict, seen_set
 
         data["clean_title"] = clean_title
         data["clean_content"] = clean_content
-        try:
-            translated = translate_article(data)
-            article.title_en = translated.get("title_en")
-            article.content_en = translated.get("content_en")
-            article.original_language = translated.get("detected_language", "en")
-
-            if translated.get("translation_provider") not in ("passthrough", "none"):
-                stats["translated"] = stats.get("translated", 0) + 1
-        except TranslationError as trans_exc:
-            logger.error("Translation failed for article URL %s: %s", url, trans_exc)
-            _fail_article(db, article, f"Translation failed: {trans_exc}")
-            stats["failed"] = stats.get("failed", 0) + 1
-            return
+        detected_language = "kn" if detect_language(f"{clean_title} {clean_content}") == "kn" else "en"
+        article.original_language = detected_language
+        article.title_en = clean_title if detected_language == "en" else None
+        article.content_en = clean_content if detected_language == "en" else None
+        translated = {
+            **data,
+            "title_en": article.title_en,
+            "content_en": article.content_en,
+            "detected_language": detected_language,
+            "translation_provider": "none",
+        }
 
         # Semantic check (cross-source deduplication)
         is_sem_dup, matching_title = check_semantic_duplicate(db, article.title_en or article.raw_title)
@@ -154,7 +152,12 @@ def _process_article(db: firestore.Client, raw_dict: dict, stats: dict, seen_set
             logger.info("Semantic duplicate detected: '%s' matches existing '%s'", article.title_en or article.raw_title, matching_title)
             return
 
-        enriched = process_ai_enrichment(translated)
+        if detected_language == "kn":
+            words = (clean_content or "").split()
+            summary = " ".join(words[:50])
+            enriched = {**translated, "summary": summary, "quality_score": 10.0 if summary else 0.0}
+        else:
+            enriched = process_ai_enrichment(translated)
         article.summary = enriched.get("summary")
         article.quality_score = enriched.get("quality_score", 0.0)
 

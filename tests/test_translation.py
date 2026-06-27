@@ -91,33 +91,33 @@ def test_translate_fails_after_3_attempts(mock_post):
             translate_to_english("ಕನ್ನಡ ಲೇಖನ", source_lang="kn")
 
 
-@patch("app.services.pipeline.translate_article")
-def test_pipeline_handles_translation_failure_gracefully(mock_translate_article, db):
+def test_pipeline_preserves_kannada_without_translation(db):
     from app.models import NewsSource
     # Setup test source
     source = NewsSource(name="Test Source", domain="testtrans.com", feed_url="http://testtrans.com")
     db.add(source)
     db.flush()
 
-    mock_translate_article.side_effect = TranslationError("API Error")
-
     raw_article = {
         "source_id": source.id,
         "original_url": "https://testtrans.com/failed-translation",
         "raw_title": "ಕನ್ನಡ ಲೇಖನ ಶೀರ್ಷಿಕೆ",
-        "raw_content": "ಕನ್ನಡ ಲೇಖನ ವಿಷಯ ಅತ್ಯಂತ ದೊಡ್ಡದಾಗಿದೆ...",
+        "raw_content": "ಇದು ಕನ್ನಡ ಸುದ್ದಿ ಲೇಖನದ ವಿಷಯ. ಕನ್ನಡ ಪಠ್ಯವನ್ನು ಇಂಗ್ಲಿಷ್ ಭಾಷೆಗೆ ಅನುವಾದಿಸಬಾರದು ಮತ್ತು ಮೂಲ ರೂಪದಲ್ಲೇ ಉಳಿಸಬೇಕು.",
         "raw_language": "kn"
     }
 
     stats = {}
     _process_article(db, raw_article, stats)
 
-    # Verify article is saved but status is FAILED
+    # Kannada remains Kannada and publishes without calling a translator.
     saved_article = db.query(NewsArticle).filter_by(original_url="https://testtrans.com/failed-translation").first()
     assert saved_article is not None
-    assert saved_article.status == ArticleStatus.FAILED
-    assert "Translation failed" in saved_article.error_message
-    assert stats.get("failed") == 1
+    assert saved_article.status == ArticleStatus.PUBLISHED
+    assert saved_article.original_language == "kn"
+    assert saved_article.title_en is None
+    assert saved_article.content_en is None
+    assert "ಕನ್ನಡ" in saved_article.raw_title
+    assert stats.get("translated", 0) == 0
 
 
 @patch("app.services.translator._translate_deepl")

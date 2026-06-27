@@ -56,6 +56,15 @@ def test_admin_public_when_auth_not_required(client, monkeypatch):
     response = client.get("/api/v1/admin/dashboard")
     assert response.status_code == 200
 
+
+def test_production_admin_is_protected_even_if_legacy_flag_is_false(client, monkeypatch):
+    monkeypatch.setattr(security_settings, "admin_auth_required", False)
+    monkeypatch.setattr(security_settings, "app_env", "production")
+    monkeypatch.setattr(security_settings, "api_key", "server-side-key")
+
+    response = client.get("/api/v1/admin/dashboard")
+    assert response.status_code == 401
+
 def test_admin_requires_api_key_when_configured(client, monkeypatch):
     monkeypatch.setattr(security_settings, "admin_auth_required", True)
     monkeypatch.setattr(security_settings, "api_key", "secret-admin-key")
@@ -118,3 +127,44 @@ def test_admin_login_rejects_wrong_password(client, monkeypatch):
     )
 
     assert response.status_code == 401
+
+
+def test_default_demo_login_and_user_management(client, monkeypatch):
+    monkeypatch.setattr(security_settings, "admin_auth_required", True)
+    monkeypatch.setattr(security_settings, "admin_username", "demo")
+    monkeypatch.setattr(security_settings, "admin_password", "demo123")
+    monkeypatch.setattr(security_settings, "admin_session_secret", "test-session-secret")
+
+    login = client.post("/api/v1/admin/auth/login", json={"username": "demo", "password": "demo123"})
+    assert login.status_code == 200
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    created = client.post("/api/v1/admin/users", headers=headers, json={
+        "username": "reader1", "name": "Reader One", "email": "reader@example.com",
+        "password": "reader123", "is_active": True,
+    })
+    assert created.status_code == 201
+    user_id = created.json()["id"]
+    assert client.get("/api/v1/admin/users", headers=headers).json()["total"] == 1
+    updated = client.put(f"/api/v1/admin/users/{user_id}", headers=headers, json={
+        "username": "reader1", "name": "Updated Reader", "email": "updated@example.com",
+        "is_active": False,
+    })
+    assert updated.status_code == 200
+    assert updated.json()["name"] == "Updated Reader"
+    assert updated.json()["is_active"] is False
+    assert client.delete(f"/api/v1/admin/users/{user_id}", headers=headers).status_code == 204
+
+
+def test_admin_can_change_password(client, monkeypatch):
+    monkeypatch.setattr(security_settings, "admin_auth_required", True)
+    monkeypatch.setattr(security_settings, "admin_username", "demo")
+    monkeypatch.setattr(security_settings, "admin_password", "demo123")
+    monkeypatch.setattr(security_settings, "admin_session_secret", "test-session-secret")
+    login = client.post("/api/v1/admin/auth/login", json={"username": "demo", "password": "demo123"})
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    changed = client.post("/api/v1/admin/auth/change-password", headers=headers, json={
+        "current_password": "demo123", "new_password": "new-demo-123",
+    })
+    assert changed.status_code == 200
+    assert client.post("/api/v1/admin/auth/login", json={"username": "demo", "password": "demo123"}).status_code == 401
+    assert client.post("/api/v1/admin/auth/login", json={"username": "demo", "password": "new-demo-123"}).status_code == 200

@@ -126,6 +126,7 @@ export default function Feed() {
       onKeyDown={handleKeyDown}
       className="h-[calc(100dvh-4rem)] overflow-y-auto overscroll-contain snap-y snap-mandatory bg-patrika-paper text-patrika-ink outline-none dark:bg-patrika-dark dark:text-white md:h-[calc(100dvh-4rem)]"
     >
+      {articles.length < 40 ? <div className="sticky top-0 z-20 border-b border-amber-300 bg-amber-50 px-4 py-2 text-center text-xs font-semibold text-amber-900">Only {articles.length} stories are currently available in this language. More stories will appear after the next source refresh.</div> : null}
       {articles.map((article, index) => (
         <section
           key={article.id}
@@ -171,7 +172,7 @@ export default function Feed() {
 
             <div className="space-y-2">
               <p className="text-xs font-bold uppercase text-white/70">
-                Published {formatDate(article.publishedAt)}
+                {article.sourceName || "Unknown source"} / {article.language === "kn" ? "ಕನ್ನಡ" : "English"} / Published {formatDate(article.publishedAt)}
               </p>
               <h1 className="font-editorial text-4xl font-black leading-tight [overflow-wrap:anywhere]">
                 {article.title}

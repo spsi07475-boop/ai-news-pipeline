@@ -26,9 +26,15 @@ services:
       - key: CORS_ORIGINS
         value: "http://localhost,https://localhost,capacitor://localhost"
       - key: ADMIN_AUTH_REQUIRED
-        value: false
+        value: true
+      - key: ADMIN_USERNAME
+        value: demo
+      - key: ADMIN_PASSWORD
+        value: demo123
+      - key: ADMIN_SESSION_SECRET
+        generateValue: true
       - key: TRANSLATION_PROVIDER
-        value: deepl
+        value: google_free
       - key: SUMMARIZER_PROVIDER
         value: gemma
       - key: GEMMA_API_BASE

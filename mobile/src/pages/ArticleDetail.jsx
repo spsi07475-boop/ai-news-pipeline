@@ -114,6 +114,8 @@ export default function ArticleDetail() {
             </h1>
 
             <div className="mt-4 flex flex-wrap items-center gap-2 text-sm font-semibold text-patrika-muted dark:text-white/60">
+              <span>{article.sourceName || "Unknown source"}</span><span aria-hidden="true">/</span>
+              <span>{article.language === "kn" ? "ಕನ್ನಡ" : "English"}</span><span aria-hidden="true">/</span>
               <time dateTime={article.publishedAt}>
                 Published {formatDate(article.publishedAt)}
               </time>

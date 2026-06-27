@@ -5,6 +5,8 @@
  * Adapts snake_case response fields to camelCase frontend shape.
  */
 
+import { getReaderLanguage } from "../constants";
+
 const BASE = (import.meta.env.VITE_NEWS_API_BASE_URL || "").replace(/\/$/, "");
 const ADMIN_SESSION_KEY = "samaya_admin_session";
 
@@ -43,9 +45,11 @@ function adapt(a) {
     summary:     a.summary     || "",
     content:     a.content     || a.content_en || a.raw_content || "",
     imageUrl:    a.image_url   || "",
-    sourceName:  "Samaya Patrika",
-    sourceUrl:   "",
-    originalUrl: "",
+    sourceName:  a.source_name || "Unknown source",
+    sourceDomain: a.source_domain || "",
+    sourceUrl:   a.source_url || "",
+    originalUrl: a.original_url || a.source_url || "",
+    language:    a.language === "kn" ? "kn" : "en",
     category:    a.category    || "General",
     originalPublishedAt,
     publishedAt: displayPublishedAt,
@@ -63,8 +67,7 @@ function adapt(a) {
 // ── Core fetch helper ───────────────────────────────────────────────────────
 async function apiFetch(path, options = {}) {
   if (!BASE) {
-    console.warn("[news] Stories are temporarily unavailable.");
-    return options.method === "POST" || options.method === "PUT" || options.method === "DELETE" ? null : [];
+    throw new Error("The news server address is not configured.");
   }
   
   const headers = {
@@ -81,17 +84,32 @@ async function apiFetch(path, options = {}) {
     headers.Authorization = `Bearer ${session.access_token}`;
   }
   
-  const res = await fetch(`${BASE}${path}`, {
-    ...options,
-    headers,
-  });
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 15000);
+  let res;
+  try {
+    res = await fetch(`${BASE}${path}`, {
+      ...options,
+      headers,
+      signal: options.signal || controller.signal,
+    });
+  } catch (error) {
+    if (error?.name === "AbortError") {
+      throw new Error("The news server took too long to respond. Please try again.");
+    }
+    throw new Error("Unable to connect to the news server. Check your connection and try again.");
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
   
   if (!res.ok) {
     if (res.status === 401) {
       clearAdminSession();
     }
     const errText = await res.text().catch(() => "");
-    throw new Error(errText || `Unable to load stories (${res.status}).`);
+    let message = errText;
+    try { message = JSON.parse(errText)?.detail || errText; } catch { /* plain-text response */ }
+    throw new Error(message || `Unable to load stories (${res.status}).`);
   }
   
   if (res.status === 204) return null;
@@ -110,7 +128,7 @@ export async function loginAdmin(username, password) {
 // ── Public News Endpoints ──────────────────────────────────────────────────
 
 export async function getHomepage() {
-  const data = await apiFetch("/api/v1/news/homepage");
+  const data = await apiFetch(`/api/v1/news/homepage?language=${getReaderLanguage()}`);
   return {
     breaking: (data.breaking || []).map(adapt),
     latest:   (data.latest   || []).map(adapt),
@@ -118,13 +136,8 @@ export async function getHomepage() {
 }
 
 export async function getLatestNews() {
-  const { breaking, latest } = await getHomepage();
-  const seen = new Set();
-  return [...breaking, ...latest].filter((a) => {
-    if (seen.has(a.id)) return false;
-    seen.add(a.id);
-    return true;
-  });
+  const data = await apiFetch(`/api/v1/news/?page=1&page_size=40&language=${getReaderLanguage()}`);
+  return (data.items || []).map(adapt);
 }
 
 export async function getNewsByCategory(category) {
@@ -132,11 +145,11 @@ export async function getNewsByCategory(category) {
     return getLatestNews();
   }
   if (category === "breaking") {
-    const data = await apiFetch("/api/v1/news/breaking?page=1&page_size=30");
+    const data = await apiFetch(`/api/v1/news/breaking?page=1&page_size=40&language=${getReaderLanguage()}`);
     return (data.items || []).map(adapt);
   }
   const data = await apiFetch(
-    `/api/v1/news/category/${encodeURIComponent(category)}?page=1&page_size=30`
+    `/api/v1/news/category/${encodeURIComponent(category)}?page=1&page_size=40&language=${getReaderLanguage()}`
   );
   return (data.items || []).map(adapt);
 }
@@ -145,7 +158,7 @@ export async function searchNews(query) {
   const q = query.trim();
   if (q.length < 2) return [];
   const data = await apiFetch(
-    `/api/v1/news/search?q=${encodeURIComponent(q)}&page=1&page_size=30`
+    `/api/v1/news/search?q=${encodeURIComponent(q)}&page=1&page_size=40&language=${getReaderLanguage()}`
   );
   return (data.items || []).map(adapt);
 }
@@ -226,6 +239,18 @@ export async function toggleBreakingNews(articleId) {
     method: "POST",
   });
 }
+
+export async function changeAdminPassword(currentPassword, newPassword) {
+  return apiFetch("/api/v1/admin/auth/change-password", {
+    method: "POST",
+    body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+  });
+}
+
+export const getUsers = () => apiFetch("/api/v1/admin/users");
+export const createUser = (user) => apiFetch("/api/v1/admin/users", { method: "POST", body: JSON.stringify(user) });
+export const updateUser = (id, user) => apiFetch(`/api/v1/admin/users/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(user) });
+export const deleteUser = (id) => apiFetch(`/api/v1/admin/users/${encodeURIComponent(id)}`, { method: "DELETE" });
 
 // ── Notification Token Registration ──────────────────────────────────────
 

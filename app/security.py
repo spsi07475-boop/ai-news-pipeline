@@ -10,6 +10,7 @@ from fastapi import Header, HTTPException, status
 from app.config import settings
 
 logger = logging.getLogger(__name__)
+_EPHEMERAL_SESSION_SECRET = secrets.token_urlsafe(48)
 
 
 def _b64encode(data: bytes) -> str:
@@ -22,7 +23,9 @@ def _b64decode(data: str) -> bytes:
 
 
 def _session_secret() -> str:
-    return settings.admin_session_secret or settings.api_key
+    # Local/demo installs still receive cryptographically signed sessions. A
+    # production deployment must set ADMIN_SESSION_SECRET (validated at startup).
+    return settings.admin_session_secret or settings.api_key or _EPHEMERAL_SESSION_SECRET
 
 
 def validate_admin_credentials(username: str, password: str) -> None:
@@ -41,7 +44,7 @@ def validate_admin_credentials(username: str, password: str) -> None:
         )
 
 
-def create_admin_session_token() -> tuple[str, int]:
+def create_admin_session_token(username: str | None = None) -> tuple[str, int]:
     secret = _session_secret()
     if not secret:
         raise HTTPException(
@@ -51,7 +54,7 @@ def create_admin_session_token() -> tuple[str, int]:
 
     expires_at = int(time.time()) + max(int(settings.admin_session_minutes), 1) * 60
     payload = {
-        "sub": settings.admin_username,
+        "sub": username or settings.admin_username,
         "role": "admin",
         "exp": expires_at,
     }
@@ -86,25 +89,16 @@ def require_admin_api_key(
     authorization: str | None = Header(default=None),
 ) -> None:
     """Require API key auth for admin routes."""
-    if not settings.admin_auth_required:
-        return
-
-    if not settings.api_key:
-        if settings.app_env == "production":
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Admin API key is not configured on the server.",
-            )
-        logger.warning(
-            "Admin API Key is not configured. Admin endpoints are exposed without authentication in development."
-        )
+    # Production admin routes are always protected, even if an older Render
+    # environment still contains ADMIN_AUTH_REQUIRED=false.
+    if not settings.admin_auth_required and settings.app_env != "production":
         return
 
     bearer_token = None
     if authorization and authorization.lower().startswith("bearer "):
         bearer_token = authorization[7:].strip()
 
-    if x_api_key == settings.api_key or bearer_token == settings.api_key:
+    if settings.api_key and (x_api_key == settings.api_key or bearer_token == settings.api_key):
         return
 
     if bearer_token and verify_admin_session_token(bearer_token):

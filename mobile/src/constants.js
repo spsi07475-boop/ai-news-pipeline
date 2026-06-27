@@ -1,4 +1,13 @@
 export const APP_NAME = "Samaya Patrika";
+export const LANGUAGE_STORAGE_KEY = "samaya-patrika-language";
+
+export function getReaderLanguage() {
+  try {
+    return window.localStorage.getItem(LANGUAGE_STORAGE_KEY) === "kn" ? "kn" : "en";
+  } catch {
+    return "en";
+  }
+}
 
 export const CATEGORIES = [
   { label: "Top Stories",    value: "top" },

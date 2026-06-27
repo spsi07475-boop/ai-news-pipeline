@@ -59,10 +59,9 @@ When `APP_ENV=production`, startup validation fails unless:
 - `COLLECTION_INTERVAL_MINUTES` is positive
 - `LOG_PATH` is writable
 
-For the APK-only setup, `ADMIN_AUTH_REQUIRED=false` keeps the admin APK opening
-directly without a login page. If you later publish admin access more widely,
-set `ADMIN_AUTH_REQUIRED=true`; admin apps can then sign in through
-`POST /api/v1/admin/auth/login` and send the returned short-lived token as
+The Admin APK uses a login page. Its initial credentials are `demo` / `demo123`;
+change the password immediately from Admin Security. The app signs in through
+`POST /api/v1/admin/auth/login` and sends the returned short-lived token as
 `Authorization: Bearer <token>`.
 
 The server-side `API_KEY` remains available only for private scripts, Swagger
@@ -103,8 +102,8 @@ https://<your-render-service>.onrender.com/health
 https://<your-render-service>.onrender.com/api/v1/news/
 ```
 
-Public news endpoints do not require credentials. With the APK-only default,
-admin endpoints are also open because `ADMIN_AUTH_REQUIRED=false`.
+Public news endpoints do not require credentials. Admin endpoints require a
+valid short-lived admin session or the server-side emergency API key.
 
 ## APK App Integration
 

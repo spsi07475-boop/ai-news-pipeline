@@ -74,6 +74,7 @@ class NewsArticleSummary(BaseModel):
     image_url: Optional[str] = None
     author: Optional[str] = None
     is_breaking: bool
+    language: str = "en"
 
     source_name: str
     source_domain: str

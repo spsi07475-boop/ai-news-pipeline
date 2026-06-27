@@ -41,6 +41,10 @@ export default function NewsCard({ article, featured = false }) {
 
       <div className="flex h-full flex-col p-5 sm:p-6">
         <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-patrika-muted dark:text-white/60">
+          <span>{article.sourceName || "Unknown source"}</span>
+          <span aria-hidden="true">/</span>
+          <span>{article.language === "kn" ? "ಕನ್ನಡ" : "English"}</span>
+          <span aria-hidden="true">/</span>
           <time dateTime={article.publishedAt}>
             Published {formatDate(article.publishedAt)}
           </time>

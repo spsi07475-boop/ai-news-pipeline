@@ -1,9 +1,10 @@
 import { BellOff, Moon, Newspaper, ShieldCheck, Sun, UserRound } from "lucide-react";
 import { Link } from "react-router-dom";
-import { APP_NAME } from "../constants";
-import { useEffect } from "react";
+import { APP_NAME, getReaderLanguage, LANGUAGE_STORAGE_KEY } from "../constants";
+import { useEffect, useState } from "react";
 
 export default function Settings({ theme, onToggleTheme }) {
+  const [language, setLanguage] = useState(getReaderLanguage());
   useEffect(() => {
     document.title = `${APP_NAME} | Settings`;
   }, []);
@@ -25,6 +26,15 @@ export default function Settings({ theme, onToggleTheme }) {
       </section>
 
       <div className="grid gap-4 lg:grid-cols-2">
+        <section className="editorial-panel p-5">
+          <label className="block text-lg font-bold text-patrika-ink dark:text-white" htmlFor="news-language">News language</label>
+          <p className="mt-1 text-sm leading-6 text-patrika-muted dark:text-white/70">Kannada stories stay in Kannada. English stories stay in English; no translation is applied.</p>
+          <select id="news-language" value={language} onChange={(event) => { const value = event.target.value; setLanguage(value); window.localStorage.setItem(LANGUAGE_STORAGE_KEY, value); }} className="mt-3 w-full rounded-lg border border-patrika-line bg-white p-3 font-semibold text-patrika-ink dark:border-white/15 dark:bg-patrika-dark dark:text-white">
+            <option value="en">English news</option>
+            <option value="kn">ಕನ್ನಡ ಸುದ್ದಿ (Kannada)</option>
+          </select>
+          <p className="mt-2 text-xs text-patrika-muted">The selection applies when you open or refresh a news screen.</p>
+        </section>
         <section className="editorial-panel p-5">
           <div className="flex items-center justify-between gap-4">
             <div>
