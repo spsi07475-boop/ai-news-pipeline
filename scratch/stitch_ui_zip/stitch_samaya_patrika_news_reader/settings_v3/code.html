@@ -1,0 +1,331 @@
+<!DOCTYPE html><html class="light" lang="en"><head>
+<meta charset="utf-8">
+<meta content="width=device-width, initial-scale=1.0" name="viewport">
+<title>Samaya Patrika | Settings</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700&amp;family=Plus+Jakarta+Sans:wght@400;500;700&amp;display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet">
+<script id="tailwind-config">
+      tailwind.config = {
+        darkMode: "class",
+        theme: {
+          extend: {
+            "colors": {
+                    "secondary-container": "#fe624e",
+                    "on-tertiary": "#ffffff",
+                    "tertiary-fixed": "#d8e2ff",
+                    "on-secondary-fixed-variant": "#8f0f07",
+                    "outline-variant": "#c5c6ca",
+                    "on-background": "#1a1c1c",
+                    "on-primary-fixed": "#1a1c1e",
+                    "on-secondary-fixed": "#410000",
+                    "border-subtle": "#E2E2E2",
+                    "primary": "#000101",
+                    "error-container": "#ffdad6",
+                    "on-error-container": "#93000a",
+                    "surface-bright": "#faf9f8",
+                    "surface-container-low": "#f4f3f2",
+                    "inverse-on-surface": "#f1f0f0",
+                    "surface-container-high": "#e9e8e7",
+                    "tertiary-fixed-dim": "#aec6ff",
+                    "on-secondary": "#ffffff",
+                    "on-primary-fixed-variant": "#454749",
+                    "tertiary": "#000001",
+                    "on-tertiary-fixed": "#001a42",
+                    "primary-fixed": "#e2e2e5",
+                    "tertiary-container": "#001a42",
+                    "surface-container-lowest": "#ffffff",
+                    "secondary": "#b22b1d",
+                    "on-secondary-container": "#650000",
+                    "primary-container": "#1a1c1e",
+                    "on-tertiary-container": "#6383c5",
+                    "inverse-primary": "#c6c6c9",
+                    "surface": "#faf9f8",
+                    "text-secondary": "#4A4D50",
+                    "on-primary": "#ffffff",
+                    "surface-container": "#eeeeed",
+                    "surface-muted": "#F5F1ED",
+                    "error": "#ba1a1a",
+                    "on-primary-container": "#838486",
+                    "surface-dim": "#dadad9",
+                    "surface-variant": "#e3e2e1",
+                    "on-tertiary-fixed-variant": "#224583",
+                    "secondary-fixed-dim": "#ffb4a8",
+                    "background": "#faf9f8",
+                    "on-surface-variant": "#44474a",
+                    "on-error": "#ffffff",
+                    "inverse-surface": "#2f3130",
+                    "surface-tint": "#5d5e61",
+                    "primary-fixed-dim": "#c6c6c9",
+                    "outline": "#75777a",
+                    "on-surface": "#1a1c1c",
+                    "secondary-fixed": "#ffdad4",
+                    "surface-container-highest": "#e3e2e1"
+            },
+            "borderRadius": {
+                    "DEFAULT": "0.125rem",
+                    "lg": "0.25rem",
+                    "xl": "0.5rem",
+                    "full": "0.75rem"
+            },
+            "spacing": {
+                    "margin-desktop": "auto",
+                    "md": "24px",
+                    "lg": "40px",
+                    "margin-mobile": "16px",
+                    "base": "8px",
+                    "sm": "12px",
+                    "xl": "64px",
+                    "gutter": "24px",
+                    "xs": "4px",
+                    "container-max": "1280px"
+            },
+            "fontFamily": {
+                    "body-md": ["Plus Jakarta Sans"],
+                    "label-caps": ["Plus Jakarta Sans"],
+                    "headline-xl": ["Playfair Display"],
+                    "headline-lg-mobile": ["Playfair Display"],
+                    "headline-md": ["Playfair Display"],
+                    "headline-lg": ["Playfair Display"],
+                    "body-lg": ["Plus Jakarta Sans"],
+                    "caption": ["Plus Jakarta Sans"]
+            },
+            "fontSize": {
+                    "body-md": ["16px", {"lineHeight": "26px", "fontWeight": "400"}],
+                    "label-caps": ["12px", {"lineHeight": "16px", "letterSpacing": "0.08em", "fontWeight": "700"}],
+                    "headline-xl": ["48px", {"lineHeight": "56px", "letterSpacing": "-0.02em", "fontWeight": "700"}],
+                    "headline-lg-mobile": ["28px", {"lineHeight": "34px", "fontWeight": "700"}],
+                    "headline-md": ["24px", {"lineHeight": "32px", "fontWeight": "600"}],
+                    "headline-lg": ["32px", {"lineHeight": "40px", "fontWeight": "700"}],
+                    "body-lg": ["18px", {"lineHeight": "30px", "fontWeight": "400"}],
+                    "caption": ["14px", {"lineHeight": "20px", "fontWeight": "500"}]
+            }
+          },
+        },
+      }
+    </script>
+<style>
+        .material-symbols-outlined {
+            font-variation-settings: 'FILL' 0, 'wght' 300, 'GRAD' 0, 'opsz' 24;
+            transition: all 0.2s ease;
+        }
+        .active-icon {
+            font-variation-settings: 'FILL' 1;
+        }
+        body {
+            background-color: #faf9f8; /* background from tokens */
+            color: #1a1c1c; /* on-surface from tokens */
+        }
+        .settings-list-item {
+            transition: background-color 0.2s ease;
+        }
+        .settings-list-item:hover {
+            background-color: #f4f3f2;
+        }
+    </style>
+<style>
+    body {
+      min-height: max(884px, 100dvh);
+    }
+  </style>
+  </head>
+<body class="font-body-md text-body-md antialiased">
+<!-- TopAppBar -->
+<header class="bg-surface fixed top-0 w-full z-50 border-b border-border-subtle flex justify-between items-center px-margin-mobile md:px-lg h-16">
+<div class="flex items-center gap-4">
+<span class="material-symbols-outlined text-primary cursor-pointer">menu</span>
+<img src="https://lh3.googleusercontent.com/aida-public/AB6AXuAwwoSis5sKmDkJ6Jffh_C2bo-2PJBqYMZlaIab2tvxKjv2iW1rAu2buUsFbmNfC8PM19NIdqy6vOWcxJxQnbPCgJjUbiTnOTurxLRGFsKU0H9RHvlcrmcyqX0y8o3HYSW7SPce5JEvRdG41_ppTXqHBSuI0Zy0N1c2V1ubytQcb17y6YmyHf9Qge8PClXR7_Q_sJpn0a1Xj5MzSKpo4GcoOabP3stnvOPmKPV39EQsLoFSbISMjoRoVF9km3bTL9lTGHo1kYNuFerg" alt="Samaya Patrika Logo" class="h-8 w-auto object-contain">
+</div>
+<div class="flex items-center gap-4">
+<span class="material-symbols-outlined text-primary cursor-pointer">search</span>
+</div>
+</header>
+<main class="pt-24 pb-32 max-w-container-max mx-auto px-margin-mobile md:px-lg min-h-screen">
+<!-- Profile Section -->
+<section class="flex flex-col md:flex-row items-center md:items-start gap-8 mb-xl border-b border-border-subtle pb-lg">
+<div class="relative">
+<div class="w-32 h-32 rounded-full border border-border-subtle overflow-hidden bg-surface-muted p-1">
+<img class="w-full h-full object-cover rounded-full" data-alt="A sophisticated editorial portrait of a professional South Asian man in his early 30s named Arjun Sharma. He is wearing a minimalist linen shirt, posed against a warm off-white studio background. The lighting is soft and natural, emphasizing a high-end, trustworthy journalistic aesthetic. The image uses a restrained color palette of deep navy and neutral tones." src="https://lh3.googleusercontent.com/aida-public/AB6AXuBr5Yl9KStBF-nQP3Api_by0flcRJ01Q6d46oSTcWd9hfCYqHg6CcHhsgPWGJlMt4I44VOFyCcWqVj31xcJbZ7eCsdOmTiI2ke5jhHNxXUQXLHwDOFNMR84cD1B-afbxmMgue67sUa_aEu2_6FeoxbZ_orT1l8qYQeNaOn8_PZslJUFv34q9v59wYY-Zwh1noToLvewpu91FpIAkTDZ9wWrzz_bjJFkS2fB8BG674QXMyGkO6vcW6VyEjpN4olHHbCG7klu-L1OXD8D">
+</div>
+<div class="absolute bottom-1 right-1 bg-secondary text-white p-1 rounded-full border-2 border-surface">
+<span class="material-symbols-outlined text-[16px]" style="font-variation-settings: 'FILL' 1;">verified</span>
+</div>
+</div>
+<div class="flex-1 text-center md:text-left">
+<div class="flex flex-col md:flex-row md:items-center gap-3 mb-2">
+<h2 class="font-headline-lg text-headline-lg text-on-surface">Arjun Sharma</h2>
+<span class="bg-surface-muted text-secondary font-label-caps text-label-caps px-3 py-1 border border-secondary/20 rounded-sm self-center md:self-auto uppercase tracking-widest">Premium Member</span>
+</div>
+<p class="text-on-surface-variant font-body-md mb-6">Subscribed since January 2023 • Digital Heritage Reader</p>
+<div class="flex flex-wrap justify-center md:justify-start gap-4">
+<button class="bg-primary text-on-primary px-6 py-2 rounded-lg font-label-caps text-label-caps transition-opacity hover:opacity-80">Edit Profile</button>
+<button class="border border-secondary text-secondary px-6 py-2 rounded-lg font-label-caps text-label-caps transition-colors hover:bg-secondary hover:text-white">Sign Out</button>
+</div>
+</div>
+</section>
+<!-- Settings Categories -->
+<div class="grid grid-cols-1 md:grid-cols-12 gap-gutter">
+<!-- Category Sidebar/Nav -->
+<aside class="md:col-span-4 lg:col-span-3">
+<nav class="sticky top-24 space-y-2">
+<h3 class="font-label-caps text-label-caps text-on-primary-container mb-4 px-4 uppercase">Preferences</h3>
+<div class="settings-list-item px-4 py-3 cursor-pointer flex items-center justify-between border-b border-border-subtle md:border-none">
+<div class="flex items-center gap-3">
+<span class="material-symbols-outlined text-on-surface-variant">notifications</span>
+<span class="font-body-md text-on-surface">Notifications</span>
+</div>
+<span class="material-symbols-outlined text-outline text-sm">chevron_right</span>
+</div>
+<div class="settings-list-item px-4 py-3 cursor-pointer flex items-center justify-between border-b border-border-subtle md:border-none">
+<div class="flex items-center gap-3">
+<span class="material-symbols-outlined text-on-surface-variant">dark_mode</span>
+<span class="font-body-md text-on-surface">Dark Mode</span>
+</div>
+<div class="w-10 h-5 bg-outline-variant rounded-full relative">
+<div class="absolute left-1 top-1 w-3 h-3 bg-white rounded-full"></div>
+</div>
+</div>
+<div class="settings-list-item px-4 py-3 cursor-pointer flex items-center justify-between border-b border-border-subtle md:border-none">
+<div class="flex items-center gap-3">
+<span class="material-symbols-outlined text-on-surface-variant">language</span>
+<span class="font-body-md text-on-surface">Language</span>
+</div>
+<span class="font-label-caps text-[10px] text-outline uppercase">English (IN)</span>
+</div>
+<div class="settings-list-item px-4 py-3 cursor-pointer flex items-center justify-between border-b border-border-subtle md:border-none">
+<div class="flex items-center gap-3">
+<span class="material-symbols-outlined text-on-surface-variant">rss_feed</span>
+<span class="font-body-md text-on-surface">Feed Preferences</span>
+</div>
+<span class="material-symbols-outlined text-outline text-sm">chevron_right</span>
+</div>
+<div class="settings-list-item px-4 py-3 cursor-pointer flex items-center justify-between">
+<div class="flex items-center gap-3">
+<span class="material-symbols-outlined text-on-surface-variant">help</span>
+<span class="font-body-md text-on-surface">Help</span>
+</div>
+<span class="material-symbols-outlined text-outline text-sm">chevron_right</span>
+</div>
+</nav>
+</aside>
+<!-- Settings Content Detail Area -->
+<div class="md:col-span-8 lg:col-span-9 bg-white p-6 md:p-lg border border-border-subtle rounded-lg">
+<div class="max-w-2xl">
+<h3 class="font-headline-md text-headline-md mb-6">Feed Preferences</h3>
+<p class="text-on-surface-variant mb-8 font-body-md">Personalize your reading experience. We curate your Samaya Patrika feed based on these selections.</p>
+<div class="space-y-8">
+<div>
+<h4 class="font-label-caps text-label-caps text-on-primary-container mb-4 uppercase">Primary Topics</h4>
+<div class="flex flex-wrap gap-2">
+<span class="bg-primary text-on-primary font-label-caps text-[12px] px-4 py-2 rounded-sm border border-primary cursor-pointer">Politics</span>
+<span class="bg-white text-on-surface font-label-caps text-[12px] px-4 py-2 rounded-sm border border-border-subtle hover:border-primary transition-colors cursor-pointer">Economy</span>
+<span class="bg-primary text-on-primary font-label-caps text-[12px] px-4 py-2 rounded-sm border border-primary cursor-pointer">Art &amp; Culture</span>
+<span class="bg-white text-on-surface font-label-caps text-[12px] px-4 py-2 rounded-sm border border-border-subtle hover:border-primary transition-colors cursor-pointer">Technology</span>
+<span class="bg-white text-on-surface font-label-caps text-[12px] px-4 py-2 rounded-sm border border-border-subtle hover:border-primary transition-colors cursor-pointer">Environment</span>
+<span class="bg-primary text-on-primary font-label-caps text-[12px] px-4 py-2 rounded-sm border border-primary cursor-pointer">Diplomacy</span>
+</div>
+</div>
+<div class="border-t border-border-subtle pt-8">
+<h4 class="font-label-caps text-label-caps text-on-primary-container mb-4 uppercase">Display Intensity</h4>
+<div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+<div class="p-4 border border-secondary rounded-lg bg-surface-muted text-center cursor-pointer">
+<span class="block font-headline-md text-headline-md text-secondary">High</span>
+<span class="text-caption font-caption text-on-surface-variant">Deep analysis, long-form stories.</span>
+</div>
+<div class="p-4 border border-border-subtle rounded-lg text-center hover:border-outline transition-colors cursor-pointer">
+<span class="block font-headline-md text-headline-md">Standard</span>
+<span class="text-caption font-caption text-on-surface-variant">Balanced daily briefing.</span>
+</div>
+<div class="p-4 border border-border-subtle rounded-lg text-center hover:border-outline transition-colors cursor-pointer">
+<span class="block font-headline-md text-headline-md">Compact</span>
+<span class="text-caption font-caption text-on-surface-variant">Bullet points, quick reads.</span>
+</div>
+</div>
+</div>
+<div class="border-t border-border-subtle pt-8">
+<h4 class="font-label-caps text-label-caps text-on-primary-container mb-4 uppercase">Notifications</h4>
+<div class="space-y-4">
+<div class="flex items-center justify-between">
+<div>
+<p class="font-body-md font-bold">Breaking News Alerts</p>
+<p class="text-caption text-on-surface-variant">Immediate notifications for critical global events.</p>
+</div>
+<div class="w-12 h-6 bg-secondary rounded-full relative cursor-pointer">
+<div class="absolute right-1 top-1 w-4 h-4 bg-white rounded-full"></div>
+</div>
+</div>
+<div class="flex items-center justify-between">
+<div>
+<p class="font-body-md font-bold">Daily Digest</p>
+<p class="text-caption text-on-surface-variant">A curated summary sent at 8:00 AM IST.</p>
+</div>
+<div class="w-12 h-6 bg-secondary rounded-full relative cursor-pointer">
+<div class="absolute right-1 top-1 w-4 h-4 bg-white rounded-full"></div>
+</div>
+</div>
+</div>
+</div>
+</div>
+<div class="mt-12 flex gap-4">
+<button class="bg-primary text-on-primary px-8 py-3 rounded-lg font-label-caps text-label-caps tracking-widest transition-opacity hover:opacity-90">Save Changes</button>
+<button class="text-on-surface-variant px-8 py-3 font-label-caps text-label-caps tracking-widest hover:text-primary transition-colors">Cancel</button>
+</div>
+</div>
+</div>
+</div>
+</main>
+<!-- BottomNavBar (Visible on Mobile) -->
+<nav class="md:hidden fixed bottom-0 left-0 w-full flex justify-around items-center bg-surface border-t border-border-subtle px-4 py-3 z-50">
+<a class="flex flex-col items-center justify-center text-on-surface-variant" href="#">
+<span class="material-symbols-outlined">home</span>
+<span class="font-label-caps text-[10px] mt-1">Home</span>
+</a>
+<a class="flex flex-col items-center justify-center text-on-surface-variant" href="#">
+<span class="material-symbols-outlined">explore</span>
+<span class="font-label-caps text-[10px] mt-1">Explore</span>
+</a>
+<a class="flex flex-col items-center justify-center text-on-surface-variant" href="#">
+<span class="material-symbols-outlined">bookmark</span>
+<span class="font-label-caps text-[10px] mt-1">Saved</span>
+</a>
+<a class="flex flex-col items-center justify-center text-secondary font-bold" href="#">
+<span class="material-symbols-outlined active-icon">settings</span>
+<span class="font-label-caps text-[10px] mt-1">Settings</span>
+</a>
+</nav>
+<!-- Subtle Texture Overlay -->
+<div class="fixed inset-0 pointer-events-none opacity-[0.03] z-[100] bg-[url('https://www.transparenttextures.com/patterns/natural-paper.png')]"></div>
+<script>
+        // Simple UI Interaction for Toggle Switches
+        document.querySelectorAll('.w-10, .w-12').forEach(toggle => {
+            toggle.addEventListener('click', function() {
+                const dot = this.querySelector('div');
+                const isOff = dot.classList.contains('left-1');
+                
+                if (isOff) {
+                    dot.classList.replace('left-1', 'right-1');
+                    this.classList.replace('bg-outline-variant', 'bg-secondary');
+                } else {
+                    dot.classList.replace('right-1', 'left-1');
+                    this.classList.replace('bg-secondary', 'bg-outline-variant');
+                }
+            });
+        });
+
+        // Topic Tag Toggle
+        document.querySelectorAll('.rounded-sm.border').forEach(tag => {
+            tag.addEventListener('click', function() {
+                if (this.classList.contains('bg-primary')) {
+                    this.classList.remove('bg-primary', 'text-on-primary', 'border-primary');
+                    this.classList.add('bg-white', 'text-on-surface', 'border-border-subtle');
+                } else {
+                    this.classList.add('bg-primary', 'text-on-primary', 'border-primary');
+                    this.classList.remove('bg-white', 'text-on-surface', 'border-border-subtle');
+                }
+            });
+        });
+    </script>
+
+
+</body></html>

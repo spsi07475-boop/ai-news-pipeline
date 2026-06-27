@@ -73,30 +73,26 @@ jobs:
           keyPassword=$KEY_PASSWORD
           EOF
 
-      - name: Build user web bundle
+      - name: Build and sync user web assets
         working-directory: mobile
-        run: npm run build:user
+        run: npm run cap:sync-user
 
-      - name: Sync and build signed user APK
+      - name: Build signed user APK
         shell: bash
         run: |
-          cd mobile
-          npx cap sync android
-          cd android
+          cd mobile/android
           chmod +x gradlew
           ./gradlew assembleUserRelease --no-daemon --stacktrace
           cp app/build/outputs/apk/user/release/*.apk "$GITHUB_WORKSPACE/samaya-patrika-user.apk"
 
-      - name: Build admin web bundle
+      - name: Build and sync admin web assets
         working-directory: mobile
-        run: npm run build:admin
+        run: npm run cap:sync-admin
 
-      - name: Sync and build signed admin APK
+      - name: Build signed admin APK
         shell: bash
         run: |
-          cd mobile
-          npx cap sync android
-          cd android
+          cd mobile/android
           ./gradlew assembleAdminRelease --no-daemon --stacktrace
           cp app/build/outputs/apk/admin/release/*.apk "$GITHUB_WORKSPACE/samaya-patrika-admin.apk"
 

@@ -1,0 +1,340 @@
+<!DOCTYPE html><html class="light" lang="en"><head>
+<meta charset="utf-8">
+<meta content="width=device-width, initial-scale=1.0" name="viewport">
+<title>Your Library | Samaya Patrika</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700&amp;family=Plus+Jakarta+Sans:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet">
+<script id="tailwind-config">
+      tailwind.config = {
+        darkMode: "class",
+        theme: {
+          extend: {
+            "colors": {
+                    "secondary-container": "#fe624e",
+                    "on-tertiary": "#ffffff",
+                    "tertiary-fixed": "#d8e2ff",
+                    "on-secondary-fixed-variant": "#8f0f07",
+                    "outline-variant": "#c5c6ca",
+                    "on-background": "#1a1c1c",
+                    "on-primary-fixed": "#1a1c1e",
+                    "on-secondary-fixed": "#410000",
+                    "border-subtle": "#E2E2E2",
+                    "primary": "#000101",
+                    "error-container": "#ffdad6",
+                    "on-error-container": "#93000a",
+                    "surface-bright": "#faf9f8",
+                    "surface-container-low": "#f4f3f2",
+                    "inverse-on-surface": "#f1f0f0",
+                    "surface-container-high": "#e9e8e7",
+                    "tertiary-fixed-dim": "#aec6ff",
+                    "on-secondary": "#ffffff",
+                    "on-primary-fixed-variant": "#454749",
+                    "tertiary": "#000001",
+                    "on-tertiary-fixed": "#001a42",
+                    "primary-fixed": "#e2e2e5",
+                    "tertiary-container": "#001a42",
+                    "surface-container-lowest": "#ffffff",
+                    "secondary": "#b22b1d",
+                    "on-secondary-container": "#650000",
+                    "primary-container": "#1a1c1e",
+                    "on-tertiary-container": "#6383c5",
+                    "inverse-primary": "#c6c6c9",
+                    "surface": "#faf9f8",
+                    "text-secondary": "#4A4D50",
+                    "on-primary": "#ffffff",
+                    "surface-container": "#eeeeed",
+                    "surface-muted": "#F5F1ED",
+                    "error": "#ba1a1a",
+                    "on-primary-container": "#838486",
+                    "surface-dim": "#dadad9",
+                    "surface-variant": "#e3e2e1",
+                    "on-tertiary-fixed-variant": "#224583",
+                    "secondary-fixed-dim": "#ffb4a8",
+                    "background": "#faf9f8",
+                    "on-surface-variant": "#44474a",
+                    "on-error": "#ffffff",
+                    "inverse-surface": "#2f3130",
+                    "surface-tint": "#5d5e61",
+                    "primary-fixed-dim": "#c6c6c9",
+                    "outline": "#75777a",
+                    "on-surface": "#1a1c1c",
+                    "secondary-fixed": "#ffdad4",
+                    "surface-container-highest": "#e3e2e1"
+            },
+            "borderRadius": {
+                    "DEFAULT": "0.125rem",
+                    "lg": "0.25rem",
+                    "xl": "0.5rem",
+                    "full": "0.75rem"
+            },
+            "spacing": {
+                    "margin-desktop": "auto",
+                    "md": "24px",
+                    "lg": "40px",
+                    "margin-mobile": "16px",
+                    "base": "8px",
+                    "sm": "12px",
+                    "xl": "64px",
+                    "gutter": "24px",
+                    "xs": "4px",
+                    "container-max": "1280px"
+            },
+            "fontFamily": {
+                    "body-md": ["Plus Jakarta Sans"],
+                    "label-caps": ["Plus Jakarta Sans"],
+                    "headline-xl": ["Playfair Display"],
+                    "headline-lg-mobile": ["Playfair Display"],
+                    "headline-md": ["Playfair Display"],
+                    "headline-lg": ["Playfair Display"],
+                    "body-lg": ["Plus Jakarta Sans"],
+                    "caption": ["Plus Jakarta Sans"]
+            },
+            "fontSize": {
+                    "body-md": ["16px", {"lineHeight": "26px", "fontWeight": "400"}],
+                    "label-caps": ["12px", {"lineHeight": "16px", "letterSpacing": "0.08em", "fontWeight": "700"}],
+                    "headline-xl": ["48px", {"lineHeight": "56px", "letterSpacing": "-0.02em", "fontWeight": "700"}],
+                    "headline-lg-mobile": ["28px", {"lineHeight": "34px", "fontWeight": "700"}],
+                    "headline-md": ["24px", {"lineHeight": "32px", "fontWeight": "600"}],
+                    "headline-lg": ["32px", {"lineHeight": "40px", "fontWeight": "700"}],
+                    "body-lg": ["18px", {"lineHeight": "30px", "fontWeight": "400"}],
+                    "caption": ["14px", {"lineHeight": "20px", "fontWeight": "500"}]
+            }
+          },
+        },
+      }
+    </script>
+<style>
+        .material-symbols-outlined {
+            font-variation-settings: 'FILL' 0, 'wght' 300, 'GRAD' 0, 'opsz' 24;
+            vertical-align: middle;
+        }
+        .library-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+            gap: 1px;
+            background-color: #E2E2E2;
+            border: 1px solid #E2E2E2;
+        }
+        .library-item {
+            background-color: #faf9f8;
+            transition: background-color 0.3s ease;
+        }
+        .library-item:hover {
+            background-color: #F5F1ED;
+        }
+        body {
+            background-color: #faf9f8;
+            color: #1a1c1c;
+        }
+    </style>
+<style>
+    body {
+      min-height: max(884px, 100dvh);
+    }
+  </style>
+  </head>
+<body class="antialiased min-h-screen pb-20 md:pb-0">
+<!-- TopAppBar -->
+<header class="bg-surface dark:bg-background border-b border-border-subtle dark:border-outline-variant docked full-width top-0 z-50 sticky">
+<div class="flex justify-between items-center w-full px-margin-mobile md:px-lg h-16 max-w-[1280px] mx-auto">
+<div class="flex items-center gap-4">
+<button class="text-primary dark:text-on-background hover:text-secondary transition-colors duration-200">
+<span class="material-symbols-outlined" data-icon="menu">menu</span>
+</button>
+<img src="../logo.png" alt="Samaya Patrika Logo" class="h-8 md:h-10 w-auto object-contain cursor-pointer">
+</div>
+<div class="flex items-center gap-6">
+<nav class="hidden md:flex gap-6 items-center">
+<span class="font-label-caps text-label-caps text-on-surface-variant hover:text-secondary cursor-pointer transition-colors">POLITICS</span>
+<span class="font-label-caps text-label-caps text-on-surface-variant hover:text-secondary cursor-pointer transition-colors">CULTURE</span>
+<span class="font-label-caps text-label-caps text-on-surface-variant hover:text-secondary cursor-pointer transition-colors">TECH</span>
+</nav>
+<button class="text-primary dark:text-on-background hover:text-secondary transition-colors duration-200">
+<span class="material-symbols-outlined" data-icon="search">search</span>
+</button>
+</div>
+</div>
+</header>
+<!-- Main Content Canvas -->
+<main class="max-w-[1280px] mx-auto px-margin-mobile md:px-lg pt-12 pb-24">
+<!-- Library Header Section -->
+<header class="mb-12 flex flex-col md:flex-row md:items-end justify-between border-b border-border-subtle pb-6">
+<div>
+<span class="font-label-caps text-label-caps text-secondary block mb-2">PERSONAL ARCHIVE</span>
+<h2 class="font-headline-xl text-headline-xl md:text-headline-xl">Your Library</h2>
+<p class="font-body-md text-body-md text-on-surface-variant mt-2 max-w-lg">A curated collection of stories you've set aside for deeper reflection and reference.</p>
+</div>
+<div class="mt-6 md:mt-0 flex gap-4">
+<div class="flex items-center gap-2 px-3 py-1 bg-surface-muted border border-border-subtle rounded-sm">
+<span class="font-label-caps text-[10px] text-on-surface-variant">4 SAVED ITEMS</span>
+</div>
+</div>
+</header>
+<!-- Bento/Editorial Article List -->
+<section class="flex flex-col gap-0 border-y border-border-subtle">
+<!-- Article Item 1 -->
+<article class="group flex flex-col md:flex-row gap-6 py-10 border-b border-border-subtle last:border-b-0 hover:bg-surface-muted transition-colors duration-300">
+<div class="w-full md:w-48 h-32 flex-shrink-0 relative overflow-hidden bg-surface-dim">
+<img class="w-full h-full object-cover grayscale group-hover:grayscale-0 transition-all duration-500" data-alt="A minimalist architectural photography shot of a modern Indian structure with clean lines and soft shadows. The lighting is bright and airy, reflecting a warm light-mode aesthetic with subtle off-white tones and deep maroon accents in the shadows. The composition is balanced and elegant." src="https://lh3.googleusercontent.com/aida-public/AB6AXuDmilHGLHJuMzfPSfl_n29rE0TD-YasnF6C2umEzH2LVuN_0EJ5-1EvggW6EhyO86zcNLflq6M7g-LGnsmSnQpfFMO2Eu0o4rWc2utIt3D4r_LoRmWeyqkbsRJJ7IliJfJbu_EIeWi4SmT0zatmFVWkEAMdR50vE1f_lvlZ3ndfHgh0_n-RHHPfeiiF2n82NdAZ5hIgUU_W1_r7TW4cAEIzB1rJkGSdx7ISxbZQovxpl6k019vuDNILoI1Iu2vZWhjmgvxMplT_2fo9">
+</div>
+<div class="flex flex-col flex-grow">
+<div class="flex justify-between items-start">
+<span class="font-label-caps text-label-caps text-on-surface-variant mb-1">MARCH 14, 2024 • TECHNOLOGY</span>
+<button class="text-secondary hover:scale-110 transition-transform">
+<span class="material-symbols-outlined text-[20px]" data-icon="bookmark" style="font-variation-settings: 'FILL' 1;">bookmark</span>
+</button>
+</div>
+<h3 class="font-headline-md text-headline-md mt-1 mb-3 group-hover:text-secondary transition-colors cursor-pointer">The Silent Resurgence of Hand-Woven Textiles in Digital Spaces</h3>
+<p class="font-body-md text-body-md text-on-surface-variant line-clamp-2 max-w-2xl">How traditional Indian artisans are leveraging decentralized networks to bypass industrial middle-men and reclaim their heritage.</p>
+<div class="mt-4 flex gap-4">
+<span class="font-label-caps text-[10px] text-primary tracking-widest flex items-center gap-1"><span class="material-symbols-outlined text-[14px]" data-icon="schedule">schedule</span> 8 MIN READ</span>
+</div>
+</div>
+</article>
+<!-- Article Item 2 -->
+<article class="group flex flex-col md:flex-row gap-6 py-10 border-b border-border-subtle last:border-b-0 hover:bg-surface-muted transition-colors duration-300">
+<div class="w-full md:w-48 h-32 flex-shrink-0 relative overflow-hidden bg-surface-dim">
+<img class="w-full h-full object-cover grayscale group-hover:grayscale-0 transition-all duration-500" data-alt="A macro photograph of an ink-stained fountain pen nib resting on a high-quality textured paper. The scene is shot with a shallow depth of field, highlighting the precision of the metal. The palette consists of deep navy inks, charcoal shadows, and a warm cream paper background, fitting a high-end editorial vibe." src="https://lh3.googleusercontent.com/aida-public/AB6AXuC4vswd6KWVc26LQJxitNFiS_mKcpt-CjcaibD1NgWv1NRTvgCFZB-6xmxeLmQ_vYtUb6mrERlW8IkAsQTZEYpvZB0G1XVvRBVGkkA0mMhlJxgp3Y228nzvInRhXhRcy-8MTw5iLHj7MLEhH4ULhVGKoVRcP0y_AYBzrJvjOszXAm3QJLu0RHxVChCslNLvG2YxQ4h0F30_W5R4vwgMk-RwmQSk4OrI3aVi3GJcELKH_77ys91yP0gWkCX9XkVBLrAhxb5WIy-Rleyq">
+</div>
+<div class="flex flex-col flex-grow">
+<div class="flex justify-between items-start">
+<span class="font-label-caps text-label-caps text-on-surface-variant mb-1">MARCH 10, 2024 • EDITORIAL</span>
+<button class="text-secondary hover:scale-110 transition-transform">
+<span class="material-symbols-outlined text-[20px]" data-icon="bookmark" style="font-variation-settings: 'FILL' 1;">bookmark</span>
+</button>
+</div>
+<h3 class="font-headline-md text-headline-md mt-1 mb-3 group-hover:text-secondary transition-colors cursor-pointer">Restoring Truth: The Geopolitics of Modern Fact-Checking</h3>
+<p class="font-body-md text-body-md text-on-surface-variant line-clamp-2 max-w-2xl">Exploring the new infrastructure being built to protect democratic discourse in an era of synthetic media and rapid misinformation.</p>
+<div class="mt-4 flex gap-4">
+<span class="font-label-caps text-[10px] text-primary tracking-widest flex items-center gap-1"><span class="material-symbols-outlined text-[14px]" data-icon="schedule">schedule</span> 15 MIN READ</span>
+</div>
+</div>
+</article>
+<!-- Article Item 3 -->
+<article class="group flex flex-col md:flex-row gap-6 py-10 border-b border-border-subtle last:border-b-0 hover:bg-surface-muted transition-colors duration-300">
+<div class="w-full md:w-48 h-32 flex-shrink-0 relative overflow-hidden bg-surface-dim">
+<img class="w-full h-full object-cover grayscale group-hover:grayscale-0 transition-all duration-500" data-alt="An atmospheric landscape photo of a misty morning in the Himalayas. The lighting is soft and diffused, creating a serene and timeless feeling. The color palette is composed of muted blues, soft greys, and crisp whites, echoing the minimalist and structural design principles of the digital heritage brand." src="https://lh3.googleusercontent.com/aida-public/AB6AXuDcbgVgG0kRNL_9eluUL6xEmU1SUaME9ZuQpUElRKkdIHKT4Qdii61JJ89Xwv5gPcQa2m-DSzzq8UHff7mY91mIhoxqsu222df-rQH3jpMT6OQx55V2x2yJytTyvJYM0YsaUSmMBhdveYidieJJ7e5TbyrSzooFUf2W4GMiuZRcIyGVeawLaxdf9Wg7Cb_Kip34E94YIU-fiCzU6ecgip3mr65EEjv0zLbEZF5rudonNddZuouiqcQwlF_4qroscer5F6-XA--1_H6i">
+</div>
+<div class="flex flex-col flex-grow">
+<div class="flex justify-between items-start">
+<span class="font-label-caps text-label-caps text-on-surface-variant mb-1">FEBRUARY 28, 2024 • ENVIRONMENT</span>
+<button class="text-secondary hover:scale-110 transition-transform">
+<span class="material-symbols-outlined text-[20px]" data-icon="bookmark" style="font-variation-settings: 'FILL' 1;">bookmark</span>
+</button>
+</div>
+<h3 class="font-headline-md text-headline-md mt-1 mb-3 group-hover:text-secondary transition-colors cursor-pointer">The Silent Peaks: Climate Change and the Himalayan Echo</h3>
+<p class="font-body-md text-body-md text-on-surface-variant line-clamp-2 max-w-2xl">A visual essay on the receding glaciers and the changing lives of mountain communities across Northern India.</p>
+<div class="mt-4 flex gap-4">
+<span class="font-label-caps text-[10px] text-primary tracking-widest flex items-center gap-1"><span class="material-symbols-outlined text-[14px]" data-icon="schedule">schedule</span> 12 MIN READ</span>
+</div>
+</div>
+</article>
+<!-- Article Item 4 -->
+<article class="group flex flex-col md:flex-row gap-6 py-10 border-b border-border-subtle last:border-b-0 hover:bg-surface-muted transition-colors duration-300">
+<div class="w-full md:w-48 h-32 flex-shrink-0 relative overflow-hidden bg-surface-dim">
+<img class="w-full h-full object-cover grayscale group-hover:grayscale-0 transition-all duration-500" data-alt="A portrait of an elderly craftsman focusing on a piece of jewelry. Soft golden hour lighting streams through a window, illuminating floating dust particles and the intricate details of the workshop. The mood is stable, mature, and uncompromisingly trustworthy, with deep tonal shifts and structural layering." src="https://lh3.googleusercontent.com/aida-public/AB6AXuBz8NcYRsleuUg-eaoVGmMvicX99xTZtkD6TcYxR2Ite7CwFGjodDYx0Ef6iA4wWcGmt4N_VigB2JWf_e9DjZEzKxtHLhFr4biI1RGK6rnXvjV4q8QrqchbpvG74MquiZSuRKdpt_HsK_s725PBY_wymNLVsEwyoGEhasWvII-pvLI-a4Gowohvq4UFz300-5dr174Wm4K3Zmhaa7-xFHLeENy9-IdKFdDdalkeUzEdX2zilnzsVXxgDTD7aoseV0tmqbzw6_Z4Q_Kt">
+</div>
+<div class="flex flex-col flex-grow">
+<div class="flex justify-between items-start">
+<span class="font-label-caps text-label-caps text-on-surface-variant mb-1">FEBRUARY 15, 2024 • SOCIETY</span>
+<button class="text-secondary hover:scale-110 transition-transform">
+<span class="material-symbols-outlined text-[20px]" data-icon="bookmark" style="font-variation-settings: 'FILL' 1;">bookmark</span>
+</button>
+</div>
+<h3 class="font-headline-md text-headline-md mt-1 mb-3 group-hover:text-secondary transition-colors cursor-pointer">Ancestral Ties: Why Youth are Returning to Family Trades</h3>
+<p class="font-body-md text-body-md text-on-surface-variant line-clamp-2 max-w-2xl">An in-depth look at the cultural shift where urban millennials are finding purpose in preserving multigenerational craftsmanship.</p>
+<div class="mt-4 flex gap-4">
+<span class="font-label-caps text-[10px] text-primary tracking-widest flex items-center gap-1"><span class="material-symbols-outlined text-[14px]" data-icon="schedule">schedule</span> 20 MIN READ</span>
+</div>
+</div>
+</article>
+</section>
+<!-- Recommended / Continue Reading Section (To avoid empty state feeling) -->
+<section class="mt-24">
+<h4 class="font-label-caps text-label-caps text-primary border-b border-primary w-fit pb-1 mb-8">RECOMMENDED FOR YOUR ARCHIVE</h4>
+<div class="grid grid-cols-1 md:grid-cols-3 gap-gutter">
+<div class="p-6 border border-border-subtle hover:bg-surface-muted transition-all cursor-pointer">
+<span class="font-label-caps text-[10px] text-on-tertiary-fixed-variant">TOP READ</span>
+<h5 class="font-headline-md text-headline-md text-lg mt-2 leading-tight">The Future of Urban Governance in South Asia</h5>
+<div class="mt-4 flex items-center justify-between">
+<span class="font-caption text-caption text-on-surface-variant italic">by Dr. Ravi Kumar</span>
+<span class="material-symbols-outlined text-outline" data-icon="bookmark_add">bookmark_add</span>
+</div>
+</div>
+<div class="p-6 border border-border-subtle hover:bg-surface-muted transition-all cursor-pointer">
+<span class="font-label-caps text-[10px] text-on-tertiary-fixed-variant">IN-DEPTH</span>
+<h5 class="font-headline-md text-headline-md text-lg mt-2 leading-tight">Navigating the Indian Stock Market Volatility</h5>
+<div class="mt-4 flex items-center justify-between">
+<span class="font-caption text-caption text-on-surface-variant italic">by Anjali Seth</span>
+<span class="material-symbols-outlined text-outline" data-icon="bookmark_add">bookmark_add</span>
+</div>
+</div>
+<div class="p-6 border border-border-subtle hover:bg-surface-muted transition-all cursor-pointer">
+<span class="font-label-caps text-[10px] text-on-tertiary-fixed-variant">CULTURE</span>
+<h5 class="font-headline-md text-headline-md text-lg mt-2 leading-tight">The Culinary Renaissance of Forgotten Grains</h5>
+<div class="mt-4 flex items-center justify-between">
+<span class="font-caption text-caption text-on-surface-variant italic">by Chef Vikram</span>
+<span class="material-symbols-outlined text-outline" data-icon="bookmark_add">bookmark_add</span>
+</div>
+</div>
+</div>
+</section>
+</main>
+<!-- BottomNavBar (Mobile Only) -->
+<nav class="fixed bottom-0 left-0 w-full flex justify-around items-center bg-surface dark:bg-background px-4 py-2 border-t border-border-subtle dark:border-outline-variant z-50 md:hidden">
+<a class="flex flex-col items-center justify-center text-on-surface-variant dark:text-outline hover:text-secondary transition-colors" href="#">
+<span class="material-symbols-outlined" data-icon="home">home</span>
+<span class="font-label-caps text-label-caps text-[10px] mt-1">Home</span>
+</a>
+<a class="flex flex-col items-center justify-center text-on-surface-variant dark:text-outline hover:text-secondary transition-colors" href="#">
+<span class="material-symbols-outlined" data-icon="explore">explore</span>
+<span class="font-label-caps text-label-caps text-[10px] mt-1">Explore</span>
+</a>
+<a class="flex flex-col items-center justify-center text-secondary dark:text-secondary-container font-bold border-t-2 border-secondary pt-1" href="#">
+<span class="material-symbols-outlined" data-icon="bookmark" style="font-variation-settings: 'FILL' 1;">bookmark</span>
+<span class="font-label-caps text-label-caps text-[10px] mt-1">Saved</span>
+</a>
+<a class="flex flex-col items-center justify-center text-on-surface-variant dark:text-outline hover:text-secondary transition-colors" href="#">
+<span class="material-symbols-outlined" data-icon="settings">settings</span>
+<span class="font-label-caps text-label-caps text-[10px] mt-1">Settings</span>
+</a>
+</nav>
+<!-- Interactive Layer: Feedback Toast -->
+<div class="fixed bottom-24 md:bottom-12 left-1/2 -translate-x-1/2 bg-primary text-white px-6 py-3 rounded-sm opacity-0 pointer-events-none transition-all duration-300 translate-y-4 flex items-center gap-3" id="toast">
+<span class="material-symbols-outlined text-sm" data-icon="check_circle">check_circle</span>
+<span class="font-label-caps text-xs">ARTICLE REMOVED FROM LIBRARY</span>
+</div>
+<script>
+        // Micro-interaction for un-bookmarking
+        document.querySelectorAll('button.text-secondary').forEach(btn => {
+            btn.addEventListener('click', function(e) {
+                const icon = this.querySelector('.material-symbols-outlined');
+                const isFilled = icon.style.fontVariationSettings.includes("'FILL' 1");
+                
+                if (isFilled) {
+                    icon.style.fontVariationSettings = "'FILL' 0";
+                    this.classList.remove('text-secondary');
+                    this.classList.add('text-outline');
+                    
+                    // Show toast
+                    const toast = document.getElementById('toast');
+                    toast.classList.remove('opacity-0', 'translate-y-4', 'pointer-events-none');
+                    toast.classList.add('opacity-100', 'translate-y-0');
+                    
+                    setTimeout(() => {
+                        toast.classList.add('opacity-0', 'translate-y-4', 'pointer-events-none');
+                        toast.classList.remove('opacity-100', 'translate-y-0');
+                    }, 2000);
+                } else {
+                    icon.style.fontVariationSettings = "'FILL' 1";
+                    this.classList.add('text-secondary');
+                    this.classList.remove('text-outline');
+                }
+            });
+        });
+    </script>
+
+
+</body></html>

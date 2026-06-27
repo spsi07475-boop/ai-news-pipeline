@@ -39,3 +39,7 @@ mobile/.env.preview
 # Design mockup screenshots — kept locally, not in git
 mobile/stitch_pr_cis_short_news/
 stitch_pr_cis_short_news/
+
+# Generated flavor assets for Capacitor
+mobile/android/app/src/user/assets/public/
+mobile/android/app/src/admin/assets/public/

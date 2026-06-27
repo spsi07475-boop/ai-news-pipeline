@@ -11,8 +11,8 @@
     "build:admin": "vite build --mode admin",
     "preview": "vite preview --host 0.0.0.0",
     "cap:sync": "npm run build && npx cap sync",
-    "cap:sync-user": "npm run build:user && npx cap sync android",
-    "cap:sync-admin": "npm run build:admin && npx cap sync android",
+    "cap:sync-user": "node scripts/sync-flavor.cjs user",
+    "cap:sync-admin": "node scripts/sync-flavor.cjs admin",
     "cap:open": "npx cap open android",
     "cap:run": "npx cap run android"
   },
