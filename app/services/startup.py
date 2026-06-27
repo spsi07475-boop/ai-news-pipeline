@@ -77,10 +77,14 @@ def validate_startup() -> None:
         logger.critical(err_msg)
         raise RuntimeError(err_msg)
 
+    # Session signing uses ADMIN_SESSION_SECRET when provided and otherwise
+    # falls back to the already-required API_KEY. This keeps existing Render
+    # services secure without forcing a second duplicate secret.
+    session_secret = settings.admin_session_secret or settings.api_key
     if admin_auth_required and (
-        not _has_value(settings.admin_session_secret) or _is_placeholder(settings.admin_session_secret)
+        not _has_value(session_secret) or _is_placeholder(session_secret)
     ):
-        err_msg = "Startup failed: ADMIN_SESSION_SECRET must be set to a non-placeholder value in production"
+        err_msg = "Startup failed: ADMIN_SESSION_SECRET or API_KEY must provide a non-placeholder signing secret"
         logger.critical(err_msg)
         raise RuntimeError(err_msg)
 

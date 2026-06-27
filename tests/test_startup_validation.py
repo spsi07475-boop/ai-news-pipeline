@@ -97,6 +97,25 @@ def test_startup_validation_requires_api_key():
                 validate_startup()
             assert "API_KEY must be set" in str(exc_info.value)
 
+
+def test_startup_validation_uses_api_key_for_session_signing():
+    """Existing Render services may safely use their strong API key to sign admin sessions."""
+    with patch("builtins.open", mock_open()):
+        with patch("app.services.startup.settings") as mock_settings:
+            mock_settings.log_path = "app.log"
+            mock_settings.collection_interval_minutes = 15
+            mock_settings.debug = False
+            mock_settings.admin_auth_required = True
+            mock_settings.api_key = "strong-server-side-api-key"
+            mock_settings.admin_username = "demo"
+            mock_settings.admin_password = "demo123"
+            mock_settings.admin_session_secret = ""
+            mock_settings.cors_origin_list = ["https://example.com"]
+            mock_settings.translation_provider = "google_free"
+            mock_settings.summarizer_provider = "local"
+
+            validate_startup()
+
 def test_startup_validation_requires_explicit_cors_origins():
     """Test that production startup fails without explicit CORS origins."""
     with patch("builtins.open", mock_open()):
