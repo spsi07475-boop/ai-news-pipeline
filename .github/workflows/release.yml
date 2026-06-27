@@ -48,10 +48,10 @@ jobs:
         run: npm run build:user
         working-directory: mobile
 
-      # ── 7. Java 17 ────────────────────────────────────────────────────────
+      # ── 7. Java 21 (required by Capacitor 7) ──────────────────────────────
       - uses: actions/setup-java@v4
         with:
-          java-version: "17"
+          java-version: "21"
           distribution: "temurin"
 
       # ── 8. Keystore setup ─────────────────────────────────────────────────
