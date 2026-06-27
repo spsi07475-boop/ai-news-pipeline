@@ -99,6 +99,16 @@ class MockQuery:
     def get(self):
         return list(self.stream())
 
+    def count(self) -> 'MockCountQuery':
+        """Mimics Firestore aggregation .count().get()[0][0].value — costs 0 reads in mock."""
+        data = self._data
+
+        class MockCountQuery:
+            def get(self):
+                return [[SimpleNamespace(value=len(data))]]
+
+        return MockCountQuery()
+
 class MockCollection:
     def __init__(self, name, db_data):
         self.name = name

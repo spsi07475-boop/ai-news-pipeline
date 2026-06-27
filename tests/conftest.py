@@ -49,11 +49,12 @@ class MockDocument:
 
     def to_dict(self):
         return self._data
-        
+
     @property
     def reference(self):
         return MockDocumentReference(self.id, self._collection_data, self.collection_name)
-        
+
+
 class MockDocumentReference:
     def __init__(self, id, collection_data, collection_name=""):
         self.id = id
@@ -123,6 +124,16 @@ class MockQuery:
     def get(self):
         return list(self.stream())
 
+    def count(self) -> 'MockCountQuery':
+        """Mimics Firestore aggregation .count().get()[0][0].value — costs 0 reads in mock."""
+        data = self._data
+
+        class MockCountQuery:
+            def get(self):
+                return [[SimpleNamespace(value=len(data))]]
+
+        return MockCountQuery()
+
 
 class MockCollection:
     def __init__(self, name, db_data):
@@ -140,14 +151,14 @@ class MockCollection:
         return MockQuery(self._db_data[self.name], self.name).where(filter)
 
     def order_by(self, field, direction=None) -> MockQuery:
-        return MockQuery(self._db_data[self.name], self.name)
+        return MockQuery(self._db_data[self.name], self.name).order_by(field, direction)
 
     def limit(self, num) -> MockQuery:
         return MockQuery(self._db_data[self.name], self.name).limit(num)
 
     def stream(self):
         return MockQuery(self._db_data[self.name], self.name).stream()
-        
+
     def get(self):
         return MockQuery(self._db_data[self.name], self.name).get()
 
@@ -160,39 +171,40 @@ class MockCollection:
 
         return CountQuery()
 
+
 class DualMock:
     def __init__(self):
         self._data = {}
         self._tracked = []
-        
+
     # --- FIRESTORE INTERFACE ---
     def collection(self, name):
         return MockCollection(name, self._data)
-        
+
     def transaction(self):
         return self
-        
+
     # --- SQLALCHEMY MOCK INTERFACE (used by tests only) ---
     def add(self, obj):
         cls_name = obj.__class__.__name__
         col_name = _collection_name_for(cls_name)
-        
+
         if not getattr(obj, "id", None):
             obj.id = str(uuid.uuid4())
-            
+
         data = _serialize(obj)
-            
+
         self.collection(col_name).document(obj.id).set(data)
         if obj not in self._tracked:
             self._tracked.append(obj)
-        
+
     def add_all(self, objs):
         for o in objs:
             self.add(o)
-            
+
     def flush(self):
         pass
-        
+
     def commit(self):
         for obj in list(self._tracked):
             self.add(obj)
@@ -202,16 +214,16 @@ class DualMock:
 
     def close(self):
         pass
-        
+
     def refresh(self, obj):
         cls_name = obj.__class__.__name__
         col_name = _collection_name_for(cls_name)
-        
+
         data = self.collection(col_name).document(obj.id).get().to_dict()
         if data:
             for k, v in data.items():
                 setattr(obj, k, v)
-                
+
     def get(self, model, obj_id):
         col_name = _collection_name_for(model)
         data = self.collection(col_name).document(obj_id).get().to_dict()
@@ -221,16 +233,19 @@ class DualMock:
 
     def query(self, model):
         col_name = _collection_name_for(model)
-        
+
         class Q:
             def __init__(self, parent):
                 self.parent = parent
                 self.col = parent.collection(col_name)
                 self._items = dict(self.col._db_data[col_name])
+
             def count(self):
                 return len(self._items)
+
             def filter(self, *args, **kwargs):
                 return self
+
             def filter_by(self, *args, **kwargs):
                 self._items = {
                     k: v
@@ -238,12 +253,15 @@ class DualMock:
                     if all(v.get(field) == value for field, value in kwargs.items())
                 }
                 return self
+
             def first(self):
                 for doc_id, data in self._items.items():
                     return _hydrate(model, doc_id, data)
                 return None
+
             def all(self):
                 return [_hydrate(model, doc_id, data) for doc_id, data in self._items.items()]
+
             def delete(self):
                 deleted = 0
                 for doc_id in list(self._items):
@@ -251,8 +269,9 @@ class DualMock:
                         del self.col._db_data[col_name][doc_id]
                         deleted += 1
                 return deleted
-                
+
         return Q(self)
+
 
 @pytest.fixture
 def db():

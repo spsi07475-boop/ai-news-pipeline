@@ -436,20 +436,22 @@ def get_live_status(db: firestore.Client = Depends(get_db)) -> dict:
                     latest_ts = ts.isoformat() if hasattr(ts, "isoformat") else str(ts)
                     break
 
-        # Count breaking news
-        breaking_docs = query_to_list_with_timeout(
+        # Count breaking news — uses Firestore aggregation (costs ~1 read, not N reads)
+        breaking_count = (
             db.collection("news_articles")
               .where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value))
               .where(filter=firestore.FieldFilter("is_breaking", "==", True))
+              .count()
+              .get()[0][0].value
         )
-        breaking_count = len(breaking_docs)
 
-        # Total article count (for backup trigger awareness)
-        total_docs = query_to_list_with_timeout(
+        # Total article count — uses Firestore aggregation (costs ~1 read, not N reads)
+        total_count = (
             db.collection("news_articles")
               .where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value))
+              .count()
+              .get()[0][0].value
         )
-        total_count = len(total_docs)
 
         return {
             "latest_updated_at": latest_ts,
