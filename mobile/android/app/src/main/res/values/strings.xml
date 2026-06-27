@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Samaya Patrika</string>
+    <string name="title_activity_main">Samaya Patrika</string>
+    <string name="package_name">com.samayapatrika.app</string>
+    <string name="custom_url_scheme">com.samayapatrika.app</string>
+</resources>

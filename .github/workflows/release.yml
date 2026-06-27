@@ -1,244 +1,163 @@
-﻿# ──────────────────────────────────────────────────────────────────────────────
-# Samaya Patrika – Release Workflow
-#
-# Triggers: every push to main (or manual dispatch via Actions tab)
-#
-# FIRST RUN BEHAVIOUR
-#   If KEYSTORE_BASE64 secret is not set, the workflow will:
-#     1. Auto-generate a fresh release keystore using keytool
-#     2. Sign the APK with it
-#     3. Print the base64-encoded keystore in the build log
-#   You then copy those values into GitHub Secrets (one-time setup).
-#   After that, every push automatically uses your stable keystore.
-#
-# GitHub Secrets needed after first run (Settings → Secrets → Actions):
-#   KEYSTORE_BASE64   – printed in the first run log
-#   KEY_ALIAS         – samayapatrika
-#   KEY_PASSWORD      – printed in the first run log
-#   STORE_PASSWORD    – printed in the first run log
-# ──────────────────────────────────────────────────────────────────────────────
-
 name: Build & Release APK
 
+# Runs on every push to main, or manually from the Actions tab
 on:
   push:
     branches: [main]
   workflow_dispatch:
 
 jobs:
-  build-and-release:
-    name: Build APK & Publish Release
+  build:
+    name: Build & Release
     runs-on: ubuntu-latest
 
     steps:
-      # ── 1. Checkout ────────────────────────────────────────────────
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      # ── 1. Checkout ────────────────────────────────────────────────────────
+      - uses: actions/checkout@v4
 
-      # ── 2. Read version from package.json ─────────────────────────
-      - name: Read app version
-        id: version
+      # ── 2. Read version info from package.json ────────────────────────────
+      - name: Read version
+        id: ver
         run: |
-          VERSION=$(node -p "require('./mobile/package.json').version")
-          NOTES=$(node -p "require('./mobile/package.json').releaseNotes || 'Bug fixes and improvements.'")
-          echo "version=$VERSION"   >> $GITHUB_OUTPUT
-          echo "tag=v$VERSION"      >> $GITHUB_OUTPUT
-          echo "notes=$NOTES"       >> $GITHUB_OUTPUT
-          echo "Building version: $VERSION"
+          VER=$(node -p "require('./mobile/package.json').version")
+          NOTES=$(node -p "require('./mobile/package.json').releaseNotes || 'Bug fixes and performance improvements.'")
+          echo "version=$VER"     >> $GITHUB_OUTPUT
+          echo "tag=v$VER"        >> $GITHUB_OUTPUT
+          echo "notes=$NOTES"     >> $GITHUB_OUTPUT
+          echo "App version: $VER"
 
-      # ── 3. Set up Node.js & build the React frontend ──────────────
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
+      # ── 3. Node + frontend build ───────────────────────────────────────────
+      - uses: actions/setup-node@v4
         with:
           node-version: "20"
-          cache: "npm"
-          cache-dependency-path: mobile/package-lock.json
 
-      - name: Install frontend dependencies
-        run: npm ci
+      - name: Install dependencies
+        run: npm install
         working-directory: mobile
 
-      - name: Build frontend (user mode)
+      - name: Build frontend
         run: npm run build:user
         working-directory: mobile
 
-      # ── 4. Set up Java 17 for Gradle & keytool ────────────────────
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
+      # ── 4. Java 17 (provides keytool + Gradle JVM) ───────────────────────
+      - uses: actions/setup-java@v4
         with:
           java-version: "17"
           distribution: "temurin"
 
-      # ── 5. Set up Android SDK ─────────────────────────────────────
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      # ── 6. Capacitor sync ─────────────────────────────────────────
-      - name: Sync Capacitor assets into Android project
-        run: npx cap sync android
-        working-directory: mobile
-
-      # ── 7. Keystore setup ─────────────────────────────────────────
-      # If KEYSTORE_BASE64 secret exists → decode it
-      # Otherwise → auto-generate a new one and print values for you to save
-      - name: Setup keystore
-        id: keystore
+      # ── 5. Keystore setup ─────────────────────────────────────────────────
+      # If KEYSTORE_BASE64 secret exists → decode and use it.
+      # Otherwise → auto-generate one and print the values you need to save.
+      - name: Setup signing keystore
+        id: ks
         run: |
           KEY_ALIAS="samayapatrika"
-          KEYSTORE_PATH="mobile/android/app/release.jks"
+          KS_FILE="$GITHUB_WORKSPACE/mobile/android/release.jks"
 
           if [ -n "$KEYSTORE_B64" ]; then
-            echo "Using existing keystore from secrets..."
-            echo "$KEYSTORE_B64" | base64 --decode > "$KEYSTORE_PATH"
-            echo "store_password=$STORE_PASS"   >> $GITHUB_OUTPUT
-            echo "key_password=$KEY_PASS"       >> $GITHUB_OUTPUT
+            echo "Using existing keystore from GitHub Secrets…"
+            echo "$KEYSTORE_B64" | base64 --decode > "$KS_FILE"
+            KS_PASS="$STORE_PASS"
+            K_PASS="$KEY_PASS"
           else
-            echo "No keystore secret found. Generating a new keystore..."
-            # Generate a secure random password
-            STORE_PASS=$(openssl rand -base64 24 | tr -dc 'a-zA-Z0-9' | head -c 32)
-            KEY_PASS=$(openssl rand -base64 24 | tr -dc 'a-zA-Z0-9' | head -c 32)
+            echo "No KEYSTORE_BASE64 secret found. Generating a fresh keystore…"
+            KS_PASS=$(openssl rand -base64 32 | tr -dc 'a-zA-Z0-9' | head -c 32)
+            K_PASS=$(openssl rand -base64 32 | tr -dc 'a-zA-Z0-9' | head -c 32)
 
             keytool -genkeypair \
-              -keystore "$KEYSTORE_PATH" \
-              -alias "$KEY_ALIAS" \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -storepass "$STORE_PASS" \
-              -keypass "$KEY_PASS" \
-              -dname "CN=Samaya Patrika, OU=Mobile, O=Samaya Patrika, L=Bangalore, ST=Karnataka, C=IN"
-
-            echo "store_password=$STORE_PASS" >> $GITHUB_OUTPUT
-            echo "key_password=$KEY_PASS"     >> $GITHUB_OUTPUT
+              -keystore "$KS_FILE" \
+              -alias   "$KEY_ALIAS" \
+              -keyalg  RSA -keysize 2048 -validity 10000 \
+              -storepass "$KS_PASS" -keypass "$K_PASS" \
+              -dname "CN=Samaya Patrika,OU=Mobile,O=Samaya Patrika,L=Bangalore,ST=Karnataka,C=IN" \
+              -noprompt
 
             echo ""
-            echo "================================================================"
-            echo "KEYSTORE GENERATED — SAVE THESE AS GITHUB SECRETS (ONE TIME)"
-            echo "================================================================"
-            echo "Go to: GitHub repo → Settings → Secrets → Actions → New secret"
+            echo "=========================================================="
+            echo "  SAVE THESE AS GITHUB SECRETS  (one-time setup)"
+            echo "=========================================================="
+            echo "Go to: GitHub repo ▸ Settings ▸ Secrets & variables ▸ Actions"
             echo ""
-            echo "Secret name: KEYSTORE_BASE64"
-            echo "Secret value (copy everything between the dashes):"
-            echo "---"
-            base64 -w 0 "$KEYSTORE_PATH"
+            echo "  Name : KEYSTORE_BASE64"
+            echo "  Value:"
+            base64 -w 0 "$KS_FILE"
             echo ""
-            echo "---"
             echo ""
-            echo "Secret name: KEY_ALIAS"
-            echo "Secret value: $KEY_ALIAS"
+            echo "  Name : KEY_ALIAS"
+            echo "  Value: $KEY_ALIAS"
             echo ""
-            echo "Secret name: KEY_PASSWORD"
-            echo "Secret value: $KEY_PASS"
+            echo "  Name : KEY_PASSWORD"
+            echo "  Value: $K_PASS"
             echo ""
-            echo "Secret name: STORE_PASSWORD"
-            echo "Secret value: $STORE_PASS"
-            echo "================================================================"
+            echo "  Name : STORE_PASSWORD"
+            echo "  Value: $KS_PASS"
+            echo "=========================================================="
           fi
 
-          echo "key_alias=$KEY_ALIAS"         >> $GITHUB_OUTPUT
-          echo "keystore_path=$KEYSTORE_PATH" >> $GITHUB_OUTPUT
+          # Write keystore.properties for Gradle (at android/ root)
+          cat > "$GITHUB_WORKSPACE/mobile/android/keystore.properties" <<EOF
+          storeFile=$KS_FILE
+          storePassword=$KS_PASS
+          keyAlias=$KEY_ALIAS
+          keyPassword=$K_PASS
+          EOF
+
+          echo "store_pass=$KS_PASS" >> $GITHUB_OUTPUT
+          echo "key_pass=$K_PASS"    >> $GITHUB_OUTPUT
+          echo "key_alias=$KEY_ALIAS" >> $GITHUB_OUTPUT
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
           STORE_PASS:   ${{ secrets.STORE_PASSWORD }}
           KEY_PASS:     ${{ secrets.KEY_PASSWORD }}
 
-      # ── 8. Write keystore.properties for Gradle ───────────────────
-      - name: Write keystore.properties
-        run: |
-          cat > mobile/android/keystore.properties << EOF
-          storeFile=release.jks
-          storePassword=${{ steps.keystore.outputs.store_password }}
-          keyAlias=${{ steps.keystore.outputs.key_alias }}
-          keyPassword=${{ steps.keystore.outputs.key_password }}
-          EOF
+      # ── 6. Capacitor sync ─────────────────────────────────────────────────
+      - name: Capacitor sync
+        run: npx cap sync android
+        working-directory: mobile
 
-      # ── 9. Patch build.gradle to use signing config ───────────────
-      - name: Patch build.gradle for release signing
-        run: |
-          python3 << 'PYEOF'
-          import pathlib
-
-          bg_path = pathlib.Path("mobile/android/app/build.gradle")
-          bg = bg_path.read_text()
-
-          # Only patch if not already patched
-          if "signingConfigs" not in bg:
-              header = """def keystoreProperties = new Properties()
-          def keystorePropertiesFile = rootProject.file("keystore.properties")
-          if (keystorePropertiesFile.exists()) {
-              keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
-          }
-
-          """
-              signing_block = """
-              signingConfigs {
-                  release {
-                      storeFile file(keystoreProperties['storeFile'])
-                      storePassword keystoreProperties['storePassword']
-                      keyAlias keystoreProperties['keyAlias']
-                      keyPassword keystoreProperties['keyPassword']
-                  }
-              }
-          """
-              bg = header + bg
-              bg = bg.replace("    buildTypes {", signing_block + "    buildTypes {", 1)
-              bg = bg.replace(
-                  "        release {\n",
-                  "        release {\n            signingConfig signingConfigs.release\n",
-                  1,
-              )
-              bg_path.write_text(bg)
-              print("build.gradle patched for release signing")
-          else:
-              print("build.gradle already has signingConfigs, skipping patch")
-          PYEOF
-
-      # ── 10. Make gradlew executable ───────────────────────────────
+      # ── 7. Grant Gradle execute permission ───────────────────────────────
       - name: Make gradlew executable
         run: chmod +x gradlew
         working-directory: mobile/android
 
-      # ── 11. Build signed release APK ──────────────────────────────
-      - name: Build release APK
+      # ── 8. Build signed release APK ───────────────────────────────────────
+      - name: Build APK
         run: ./gradlew assembleUserRelease --no-daemon --stacktrace
         working-directory: mobile/android
+        env:
+          ANDROID_HOME: /usr/local/lib/android/sdk
 
-      # ── 12. Locate and rename APK ─────────────────────────────────
-      - name: Find and rename APK
+      # ── 9. Locate APK ─────────────────────────────────────────────────────
+      - name: Find APK
         id: apk
         run: |
-          APK_PATH=$(find mobile/android/app/build/outputs/apk/user/release -name "*.apk" | head -1)
-          echo "Found APK at: $APK_PATH"
-          cp "$APK_PATH" samaya-patrika.apk
-          SIZE=$(du -sh samaya-patrika.apk | cut -f1)
-          echo "APK size: $SIZE"
-          echo "apk_path=samaya-patrika.apk" >> $GITHUB_OUTPUT
+          APK=$(find mobile/android/app/build/outputs/apk/user/release -name "*.apk" | head -1)
+          echo "Found: $APK"
+          cp "$APK" samaya-patrika.apk
+          echo "path=samaya-patrika.apk" >> $GITHUB_OUTPUT
 
-      # ── 13. Create/update GitHub Release ──────────────────────────
-      - name: Publish GitHub Release
+      # ── 10. Publish GitHub Release ────────────────────────────────────────
+      - name: Publish Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.version.outputs.tag }}
-          name: "Samaya Patrika ${{ steps.version.outputs.tag }}"
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: "Samaya Patrika ${{ steps.ver.outputs.tag }}"
           body: |
-            ## Samaya Patrika ${{ steps.version.outputs.tag }}
+            ## Samaya Patrika ${{ steps.ver.outputs.tag }}
 
             ### What's new
-            ${{ steps.version.outputs.notes }}
+            ${{ steps.ver.outputs.notes }}
 
             ---
-
-            ### How to install
+            ### How to install / update
             1. Tap **samaya-patrika.apk** below to download
-            2. Open the downloaded file on your Android device
-            3. Tap **Install** (tap *Allow from this source* if prompted — one-time only)
-            4. Done! The app opens automatically ✅
+            2. Open the file on your Android device
+            3. Tap **Install** (allow from this source if prompted – one time only)
+            4. Done ✅
 
             ---
-            *Built from commit [${{ github.sha }}](${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }})*
-          files: ${{ steps.apk.outputs.apk_path }}
+            *Built from [${{ github.sha }}](${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }})*
+          files: ${{ steps.apk.outputs.path }}
           make_latest: true
-          # If the tag already exists (re-push same version), overwrite the release
-          prerelease: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

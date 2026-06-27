@@ -26,7 +26,10 @@ precise-crowbar*.json
 # ── Mobile app (Samaya Patrika Android APK) ───────────────────────
 mobile/node_modules/
 mobile/dist/
-mobile/android/
+mobile/android/local.properties
+mobile/android/keystore.properties
+mobile/android/*.jks
+mobile/android/*.keystore
 mobile/ios/
 mobile/.env
 mobile/.env.admin

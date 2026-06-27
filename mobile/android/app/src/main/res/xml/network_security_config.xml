@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Network Security Configuration for Samaya Patrika
+  ──────────────────────────────────────────────────
+  - Enforces HTTPS for all connections (Play Store requirement)
+  - The Render backend must be on HTTPS (it is by default)
+  - Allows cleartext only for localhost during development (Capacitor livereload)
+-->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="false">
+        <!-- Production Render backend — HTTPS only -->
+        <domain includeSubdomains="true">onrender.com</domain>
+    </domain-config>
+
+    <!-- Allow cleartext only for Capacitor local development server -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">localhost</domain>
+    </domain-config>
+</network-security-config>
