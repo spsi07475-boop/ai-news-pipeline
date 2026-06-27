@@ -421,19 +421,20 @@ def get_live_status(db: firestore.Client = Depends(get_db)) -> dict:
     Cheap: only reads the two most-recently-updated documents.
     """
     try:
-        # Latest article timestamp
+        # Latest article timestamp - sorted by updated_at and filtered in memory to prevent missing index errors
         latest_docs = query_to_list_with_timeout(
             db.collection("news_articles")
-              .where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value))
               .order_by("updated_at", direction=firestore.Query.DESCENDING)
-              .limit(1)
+              .limit(10)
         )
         latest_ts = None
-        if latest_docs:
-            data = latest_docs[0].to_dict() or {}
-            ts = data.get("updated_at") or data.get("published_at")
-            if ts:
-                latest_ts = ts.isoformat() if hasattr(ts, "isoformat") else str(ts)
+        for doc in latest_docs:
+            data = doc.to_dict() or {}
+            if data.get("status") == ArticleStatus.PUBLISHED.value:
+                ts = data.get("updated_at") or data.get("published_at")
+                if ts:
+                    latest_ts = ts.isoformat() if hasattr(ts, "isoformat") else str(ts)
+                    break
 
         # Count breaking news
         breaking_docs = query_to_list_with_timeout(

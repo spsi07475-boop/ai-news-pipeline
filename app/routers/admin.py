@@ -606,7 +606,7 @@ def list_admin_articles(
     try:
         docs = list(
             db.collection("news_articles")
-              .order_by("published_at", direction=firestore.Query.DESCENDING)
+              .order_by("created_at", direction=firestore.Query.DESCENDING)
               .stream()
         )
         total = len(docs)
