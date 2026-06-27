@@ -6,7 +6,7 @@ import ErrorState from "../components/ErrorState";
 import SkeletonLoader from "../components/SkeletonLoader";
 import NewsCard from "../components/NewsCard";
 import { APP_NAME } from "../constants";
-import { getHomepage } from "../services/newsApi";
+import { getHomepage, getLiveStatus } from "../services/newsApi";
 
 function getSliceWithWrap(arr, start, count) {
   if (!arr || arr.length === 0) return [];
@@ -39,6 +39,7 @@ export default function Home() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
+  const [lastStatus, setLastStatus] = useState({ latestUpdatedAt: null, breakingCount: 0 });
 
   const loadNews = useCallback(async ({ refresh = false } = {}) => {
     if (refresh) {
@@ -53,9 +54,15 @@ export default function Home() {
     setError("");
 
     try {
-      const data = await getHomepage();
+      const [data, status] = await Promise.all([getHomepage(), getLiveStatus()]);
       setRawBreaking(data.breaking || []);
       setRawLatest(data.latest || []);
+      if (status) {
+        setLastStatus({
+          latestUpdatedAt: status.latest_updated_at || null,
+          breakingCount: status.breaking_count || 0,
+        });
+      }
     } catch (err) {
       setError(err.message || "Unable to load latest news.");
     } finally {
@@ -68,6 +75,25 @@ export default function Home() {
     document.title = `${APP_NAME} | Latest News`;
     loadNews();
   }, [loadNews]);
+
+  useEffect(() => {
+    const interval = setInterval(async () => {
+      try {
+        const status = await getLiveStatus();
+        if (
+          status &&
+          (status.latest_updated_at !== lastStatus.latestUpdatedAt ||
+            status.breaking_count !== lastStatus.breakingCount)
+        ) {
+          console.log("Live news status updated, re-fetching news...", status);
+          loadNews();
+        }
+      } catch (err) {
+        console.warn("Silent polling error:", err);
+      }
+    }, 20000); // Poll every 20 seconds
+    return () => clearInterval(interval);
+  }, [lastStatus, loadNews]);
 
   let breaking = [];
   let latest = [];

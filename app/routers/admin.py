@@ -463,6 +463,7 @@ def update_article(
         
         # Return merged dict
         merged = {**old_data, **update_data}
+        merged = {**old_data, **update_data}
         # convert datetimes to iso strings for json compatibility
         for k, v in merged.items():
             if isinstance(v, datetime):
@@ -533,3 +534,100 @@ def toggle_breaking_news(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to toggle breaking news: {str(e)}"
         )
+
+
+class CategoryPatchPayload(BaseModel):
+    category: str = Field(min_length=1, max_length=100)
+
+
+@router.patch("/articles/{article_id}/category")
+def patch_article_category(
+    article_id: str,
+    payload: CategoryPatchPayload,
+    db: firestore.Client = Depends(get_db),
+):
+    """Quick inline category update — no need to open the full edit modal."""
+    try:
+        doc_ref = db.collection("news_articles").document(article_id)
+        if not doc_ref.get().exists:
+            raise HTTPException(status_code=404, detail="Article not found")
+        doc_ref.update({
+            "category": payload.category,
+            "updated_at": datetime.now(timezone.utc),
+        })
+        clear_public_news_cache()
+        return {"id": article_id, "category": payload.category}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error updating category: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to update category: {str(e)}")
+
+
+# ── Auto-backup trigger ────────────────────────────────────────────────────────
+# Called after article operations when the collection is growing large.
+_BACKUP_THRESHOLD = 500  # trigger a GitHub backup when published articles exceed this
+
+
+def _maybe_trigger_backup(db: firestore.Client) -> None:
+    """Fire-and-forget backup when article count crosses the threshold."""
+    try:
+        count_docs = list(
+            db.collection("news_articles")
+              .where(filter=firestore.FieldFilter("status", "==", "published"))
+              .limit(_BACKUP_THRESHOLD + 1)
+              .stream()
+        )
+        if len(count_docs) > _BACKUP_THRESHOLD:
+            from app.services.backup import backup_firestore_to_github
+            import threading
+            logger.info(
+                "Article count (%d) exceeded threshold (%d). Triggering auto-backup to GitHub.",
+                len(count_docs),
+                _BACKUP_THRESHOLD,
+            )
+            threading.Thread(target=backup_firestore_to_github, daemon=True).start()
+    except Exception as exc:
+        logger.warning("Auto-backup check failed (non-critical): %s", exc)
+
+
+@router.get("/articles")
+def list_admin_articles(
+    page: int = 1,
+    page_size: int = 100,
+    db: firestore.Client = Depends(get_db),
+):
+    """
+    Admin article listing — returns ALL articles (published + failed + rejected),
+    paginated. Minimum page_size enforced at 40, maximum at 200.
+    Also triggers a background GitHub backup if the collection is getting large.
+    """
+    page_size = max(40, min(200, page_size))
+    try:
+        docs = list(
+            db.collection("news_articles")
+              .order_by("published_at", direction=firestore.Query.DESCENDING)
+              .stream()
+        )
+        total = len(docs)
+        start = (page - 1) * page_size
+        end = start + page_size
+        page_docs = docs[start:end]
+
+        articles = []
+        for doc in page_docs:
+            data = doc.to_dict() or {}
+            # Serialize datetimes
+            for k, v in data.items():
+                if isinstance(v, datetime):
+                    data[k] = v.isoformat()
+            data["id"] = doc.id
+            articles.append(data)
+
+        # Trigger backup check in background (non-blocking)
+        _maybe_trigger_backup(db)
+
+        return {"total": total, "page": page, "page_size": page_size, "items": articles}
+    except Exception as e:
+        logger.error(f"Error listing admin articles: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to list articles: {str(e)}")

@@ -8,7 +8,7 @@ import {
   getAdminDashboard, getLatestNews, createAdminArticle, 
   updateAdminArticle, deleteAdminArticle, getReviewQueue, 
   approveQueueArticle, rejectQueueArticle, triggerEditorialRefresh,
-  toggleBreakingNews
+  toggleBreakingNews, getAdminArticles, updateArticleCategory
 } from "../services/newsApi";
 
 export default function AdminDashboard() {
@@ -23,6 +23,11 @@ export default function AdminDashboard() {
   const [refreshRunning, setRefreshRunning] = useState(false);
   const [error, setError] = useState("");
   const [successMsg, setSuccessMsg] = useState("");
+
+  // Pagination & Search state
+  const [totalArticles, setTotalArticles] = useState(0);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [searchQuery, setSearchQuery] = useState("");
 
   // Editor Modal state
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
@@ -40,13 +45,14 @@ export default function AdminDashboard() {
   // Loaders
   const loadArticles = useCallback(async () => {
     try {
-      const data = await getLatestNews();
-      setArticles(data || []);
+      const data = await getAdminArticles(currentPage, 100);
+      setArticles(data.items || []);
+      setTotalArticles(data.total || 0);
     } catch (err) {
       console.error("Failed to load articles:", err);
       setError("Failed to load articles list.");
     }
-  }, []);
+  }, [currentPage]);
 
   const loadQueue = useCallback(async () => {
     try {
@@ -78,7 +84,7 @@ export default function AdminDashboard() {
 
   useEffect(() => {
     initData();
-  }, [initData]);
+  }, [currentPage]);
 
   const handleRefresh = async () => {
     setRefreshing(true);
@@ -178,6 +184,18 @@ export default function AdminDashboard() {
     }
   };
 
+  const handleCategoryChange = async (id, newCategory) => {
+    setError("");
+    setSuccessMsg("");
+    try {
+      await updateArticleCategory(id, newCategory);
+      setSuccessMsg("Category updated successfully!");
+      loadArticles();
+    } catch (err) {
+      setError(err.message || "Failed to update category.");
+    }
+  };
+
   // Queue Approval / Rejection Handlers
   const handleApproveQueue = async (queueId, isBreaking = false) => {
     setError("");
@@ -231,6 +249,13 @@ export default function AdminDashboard() {
       setRefreshRunning(false);
     }
   };
+
+  const filteredArticles = articles.filter(art => {
+    const title = (art.title || art.raw_title || "").toLowerCase();
+    const summary = (art.summary || "").toLowerCase();
+    const q = searchQuery.toLowerCase();
+    return title.includes(q) || summary.includes(q);
+  });
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6 lg:px-8">
@@ -319,86 +344,128 @@ export default function AdminDashboard() {
         </div>
       ) : (
         <div>
-          {/* TAB: News Hub */}
           {activeTab === "news" && (
             <div className="space-y-6">
-              <div className="flex items-center justify-between">
-                <h2 className="text-lg font-bold text-patrika-ink dark:text-ink-50">Published Articles</h2>
-                <button
-                  onClick={openCreateModal}
-                  className="flex items-center gap-2 rounded-lg bg-patrika-blue hover:bg-indigo-700 text-white px-4 py-2 text-sm font-bold shadow"
-                >
-                  <Plus className="h-4 w-4" />
-                  Manual Post
-                </button>
+              <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex-1">
+                  <h2 className="text-lg font-bold text-patrika-ink dark:text-ink-50">Published Articles</h2>
+                  <p className="text-xs text-ink-500 mt-1">Showing {filteredArticles.length} of {totalArticles} total articles</p>
+                </div>
+                <div className="flex flex-wrap items-center gap-3">
+                  <input
+                    type="text"
+                    placeholder="Search articles..."
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    className="rounded-lg border border-patrika-line bg-transparent p-2 text-sm font-semibold text-patrika-ink focus:border-patrika-blue dark:border-ink-800 dark:text-ink-50 w-64"
+                  />
+                  <button
+                    onClick={openCreateModal}
+                    className="flex items-center gap-2 rounded-lg bg-patrika-blue hover:bg-indigo-700 text-white px-4 py-2 text-sm font-bold shadow"
+                  >
+                    <Plus className="h-4 w-4" />
+                    Manual Post
+                  </button>
+                </div>
               </div>
 
-              {articles.length === 0 ? (
+              {filteredArticles.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-patrika-line p-8 text-center dark:border-ink-800">
-                  <p className="text-ink-500">No articles published yet. Click 'Manual Post' to create one.</p>
+                  <p className="text-ink-500">No articles found.</p>
                 </div>
               ) : (
-                <div className="overflow-hidden rounded-xl border border-patrika-line bg-white shadow-sm dark:border-ink-800 dark:bg-ink-900">
-                  <table className="min-w-full divide-y divide-patrika-line dark:divide-ink-800 text-left">
-                    <thead className="bg-patrika-paper dark:bg-ink-950">
-                      <tr>
-                        <th className="px-6 py-3 text-xs font-bold uppercase tracking-wider text-ink-500">Title</th>
-                        <th className="px-6 py-3 text-xs font-bold uppercase tracking-wider text-ink-500">Category</th>
-                        <th className="px-6 py-3 text-xs font-bold uppercase tracking-wider text-ink-500">Published</th>
-                        <th className="px-6 py-3 text-xs font-bold uppercase tracking-wider text-ink-500 text-right">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-patrika-line bg-white dark:divide-ink-800 dark:bg-ink-900">
-                      {articles.map((art) => (
-                        <tr key={art.id} className="hover:bg-slate-50 dark:hover:bg-ink-900/50">
-                          <td className="px-6 py-4">
-                            <div className="flex items-center gap-2">
-                              {art.isBreaking && (
-                                <span className="rounded bg-red-600 px-1.5 py-0.5 text-[10px] font-extrabold uppercase text-white animate-pulse">
-                                  Breaking
-                                </span>
-                              )}
-                              <span className="font-bold text-ink-800 dark:text-ink-100 line-clamp-1">{art.title}</span>
-                            </div>
-                            <span className="text-xs text-ink-500 line-clamp-1 mt-0.5">{art.summary}</span>
-                          </td>
-                          <td className="px-6 py-4 text-sm font-semibold text-ink-600 dark:text-ink-300">
-                            {art.category}
-                          </td>
-                          <td className="px-6 py-4 text-xs text-ink-500">
-                            {new Date(art.publishedAt).toLocaleDateString()}
-                          </td>
-                          <td className="px-6 py-4 text-right">
-                            <div className="flex justify-end items-center gap-2">
-                              <button
-                                onClick={() => handleToggleBreaking(art.id)}
-                                title={art.isBreaking ? "Remove Breaking" : "Make Breaking"}
-                                className={`rounded p-1.5 transition ${
-                                  art.isBreaking 
-                                    ? "bg-red-50 text-red-600 dark:bg-red-950/30 dark:text-red-400" 
-                                    : "bg-ink-50 text-ink-500 hover:bg-red-50 hover:text-red-600 dark:bg-ink-800 dark:text-ink-300"
-                                }`}
-                              >
-                                <Bell className="h-4 w-4" />
-                              </button>
-                              <button
-                                onClick={() => openEditModal(art)}
-                                className="rounded p-1.5 bg-ink-50 text-ink-600 hover:bg-blue-50 hover:text-blue-600 dark:bg-ink-800 dark:text-ink-300"
-                              >
-                                <Edit className="h-4 w-4" />
-                              </button>
-                              <button
-                                onClick={() => handleDeleteArticle(art.id)}
-                                className="rounded p-1.5 bg-ink-50 text-ink-600 hover:bg-red-50 hover:text-red-600 dark:bg-ink-800 dark:text-ink-300"
-                              >
-                                <Trash2 className="h-4 w-4" />
-                              </button>
-                            </div>
-                          </td>
+                <div className="space-y-4">
+                  <div className="overflow-hidden rounded-xl border border-patrika-line bg-white shadow-sm dark:border-ink-800 dark:bg-ink-900">
+                    <table className="min-w-full divide-y divide-patrika-line dark:divide-ink-800 text-left">
+                      <thead className="bg-patrika-paper dark:bg-ink-950">
+                        <tr>
+                          <th className="px-6 py-3 text-xs font-bold uppercase tracking-wider text-ink-500">Title</th>
+                          <th className="px-6 py-3 text-xs font-bold uppercase tracking-wider text-ink-500">Category</th>
+                          <th className="px-6 py-3 text-xs font-bold uppercase tracking-wider text-ink-500">Published</th>
+                          <th className="px-6 py-3 text-xs font-bold uppercase tracking-wider text-ink-500 text-right">Actions</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody className="divide-y divide-patrika-line bg-white dark:divide-ink-800 dark:bg-ink-900">
+                        {filteredArticles.map((art) => (
+                          <tr key={art.id} className="hover:bg-slate-50 dark:hover:bg-ink-900/50">
+                            <td className="px-6 py-4">
+                              <div className="flex items-center gap-2">
+                                {art.isBreaking && (
+                                  <span className="rounded bg-red-600 px-1.5 py-0.5 text-[10px] font-extrabold uppercase text-white animate-pulse">
+                                    Breaking
+                                  </span>
+                                )}
+                                <span className="font-bold text-ink-800 dark:text-ink-100 line-clamp-1">{art.title}</span>
+                              </div>
+                              <span className="text-xs text-ink-500 line-clamp-1 mt-0.5">{art.summary}</span>
+                            </td>
+                            <td className="px-6 py-4 text-sm font-semibold text-ink-600 dark:text-ink-300">
+                              <select
+                                value={art.category || "General"}
+                                onChange={(e) => handleCategoryChange(art.id, e.target.value)}
+                                className="rounded border border-patrika-line bg-white p-1 text-xs font-semibold text-ink-600 dark:border-ink-800 dark:bg-ink-900 dark:text-ink-300 focus:outline-none focus:border-patrika-blue"
+                              >
+                                {CATEGORIES.filter(c => c.value !== "top" && c.value !== "breaking").map((cat) => (
+                                  <option key={cat.value} value={cat.value}>{cat.label}</option>
+                                ))}
+                              </select>
+                            </td>
+                            <td className="px-6 py-4 text-xs text-ink-500">
+                              {new Date(art.publishedAt).toLocaleDateString()}
+                            </td>
+                            <td className="px-6 py-4 text-right">
+                              <div className="flex justify-end items-center gap-2">
+                                <button
+                                  onClick={() => handleToggleBreaking(art.id)}
+                                  title={art.isBreaking ? "Remove Breaking" : "Make Breaking"}
+                                  className={`rounded p-1.5 transition ${
+                                    art.isBreaking 
+                                      ? "bg-red-50 text-red-600 dark:bg-red-950/30 dark:text-red-400" 
+                                      : "bg-ink-50 text-ink-500 hover:bg-red-50 hover:text-red-600 dark:bg-ink-800 dark:text-ink-300"
+                                  }`}
+                                >
+                                  <Bell className="h-4 w-4" />
+                                </button>
+                                <button
+                                  onClick={() => openEditModal(art)}
+                                  className="rounded p-1.5 bg-ink-50 text-ink-600 hover:bg-blue-50 hover:text-blue-600 dark:bg-ink-800 dark:text-ink-300"
+                                >
+                                  <Edit className="h-4 w-4" />
+                                </button>
+                                <button
+                                  onClick={() => handleDeleteArticle(art.id)}
+                                  className="rounded p-1.5 bg-ink-50 text-ink-600 hover:bg-red-50 hover:text-red-600 dark:bg-ink-800 dark:text-ink-300"
+                                >
+                                  <Trash2 className="h-4 w-4" />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {/* Pagination Controls */}
+                  <div className="flex items-center justify-between border-t border-patrika-line pt-4 dark:border-ink-800">
+                    <button
+                      disabled={currentPage === 1}
+                      onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
+                      className="rounded border border-patrika-line bg-white px-3 py-1.5 text-xs font-bold text-ink-700 hover:bg-slate-50 disabled:opacity-50 dark:border-ink-800 dark:bg-ink-900 dark:text-ink-300"
+                    >
+                      Previous
+                    </button>
+                    <span className="text-xs font-semibold text-ink-500 dark:text-ink-400">
+                      Page {currentPage} of {Math.ceil(totalArticles / 100)} ({totalArticles} total articles)
+                    </span>
+                    <button
+                      disabled={currentPage * 100 >= totalArticles}
+                      onClick={() => setCurrentPage(p => p + 1)}
+                      className="rounded border border-patrika-line bg-white px-3 py-1.5 text-xs font-bold text-ink-700 hover:bg-slate-50 disabled:opacity-50 dark:border-ink-800 dark:bg-ink-900 dark:text-ink-300"
+                    >
+                      Next
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
@@ -677,7 +744,7 @@ export default function AdminDashboard() {
                     className="w-full rounded-lg border border-patrika-line bg-white p-2.5 text-sm font-semibold text-patrika-ink focus:border-patrika-blue dark:border-ink-800 dark:bg-ink-900 dark:text-ink-50"
                   >
                     {CATEGORIES.filter(c => c.value !== "top" && c.value !== "breaking").map((cat) => (
-                      <option key={cat.value} value={cat.label}>{cat.label}</option>
+                      <option key={cat.value} value={cat.value}>{cat.label}</option>
                     ))}
                   </select>
                 </div>

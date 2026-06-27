@@ -12,17 +12,17 @@ export function getReaderLanguage() {
 export const CATEGORIES = [
   { label: "Top Stories",    value: "top" },
   { label: "Breaking",       value: "breaking" },
-  { label: "Politics",       value: "politics" },
-  { label: "World",          value: "world" },
-  { label: "Technology",     value: "technology" },
-  { label: "Business",       value: "business" },
-  { label: "Sports",         value: "sports" },
-  { label: "Health",         value: "health" },
-  { label: "Entertainment",  value: "entertainment" },
-  { label: "Education",      value: "education" },
-  { label: "Karnataka",      value: "karnataka" },
-  { label: "Udupi",          value: "udupi" },
-  { label: "Mangaluru",      value: "mangaluru" },
+  { label: "Politics",       value: "Politics" },
+  { label: "World",          value: "World" },
+  { label: "Technology",     value: "Technology" },
+  { label: "Business",       value: "Business" },
+  { label: "Sports",         value: "Sports" },
+  { label: "Health",         value: "Health" },
+  { label: "Entertainment",  value: "Entertainment" },
+  { label: "Education",      value: "Education" },
+  { label: "Karnataka",      value: "Local Karnataka News" },
+  { label: "Udupi",          value: "Local Udupi News" },
+  { label: "Mangaluru",      value: "Local Mangalore News" },
 ];
 
 export const DEV_FALLBACK_NEWS = [

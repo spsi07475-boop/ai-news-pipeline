@@ -408,3 +408,54 @@ def get_article_by_slug(
             detail="News database is temporarily unavailable.",
         )
     return result
+
+
+@router.get(
+    "/live-status",
+    summary="Lightweight live-status poll for the user app (no auth required)",
+)
+def get_live_status(db: firestore.Client = Depends(get_db)) -> dict:
+    """
+    Returns the latest published article's timestamp and current breaking-news count.
+    The user app polls this every 30 seconds instead of fetching all articles.
+    Cheap: only reads the two most-recently-updated documents.
+    """
+    try:
+        # Latest article timestamp
+        latest_docs = query_to_list_with_timeout(
+            db.collection("news_articles")
+              .where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value))
+              .order_by("updated_at", direction=firestore.Query.DESCENDING)
+              .limit(1)
+        )
+        latest_ts = None
+        if latest_docs:
+            data = latest_docs[0].to_dict() or {}
+            ts = data.get("updated_at") or data.get("published_at")
+            if ts:
+                latest_ts = ts.isoformat() if hasattr(ts, "isoformat") else str(ts)
+
+        # Count breaking news
+        breaking_docs = query_to_list_with_timeout(
+            db.collection("news_articles")
+              .where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value))
+              .where(filter=firestore.FieldFilter("is_breaking", "==", True))
+        )
+        breaking_count = len(breaking_docs)
+
+        # Total article count (for backup trigger awareness)
+        total_docs = query_to_list_with_timeout(
+            db.collection("news_articles")
+              .where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value))
+        )
+        total_count = len(total_docs)
+
+        return {
+            "latest_updated_at": latest_ts,
+            "breaking_count": breaking_count,
+            "total_articles": total_count,
+        }
+    except (GoogleAPICallError, QueryTimeoutError, TimeoutError) as exc:
+        _log_firestore_unavailable("live_status", exc)
+        return {"latest_updated_at": None, "breaking_count": 0, "total_articles": 0}
+

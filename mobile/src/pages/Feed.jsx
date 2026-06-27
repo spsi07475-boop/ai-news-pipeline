@@ -6,7 +6,7 @@ import ErrorState from "../components/ErrorState";
 import ShareButton from "../components/ShareButton";
 import { APP_NAME } from "../constants";
 import { formatDate } from "../lib/formatDate";
-import { getLatestNews } from "../services/newsApi";
+import { getLatestNews, getLiveStatus } from "../services/newsApi";
 
 export default function Feed() {
   const [articles, setArticles] = useState([]);
@@ -17,6 +17,7 @@ export default function Feed() {
   const sectionRefs = useRef([]);
   const activeIndexRef = useRef(0);
   const scrollLockRef = useRef(false);
+  const [lastStatus, setLastStatus] = useState({ latestUpdatedAt: null, breakingCount: 0 });
 
   const loadFeed = useCallback(async ({ refresh = false } = {}) => {
     if (refresh) setRefreshing(true);
@@ -24,8 +25,14 @@ export default function Feed() {
     setError("");
 
     try {
-      const data = await getLatestNews();
+      const [data, status] = await Promise.all([getLatestNews(), getLiveStatus()]);
       setArticles(data);
+      if (status) {
+        setLastStatus({
+          latestUpdatedAt: status.latest_updated_at || null,
+          breakingCount: status.breaking_count || 0,
+        });
+      }
     } catch (err) {
       setError(err.message || "Unable to load the feed.");
     } finally {
@@ -43,6 +50,25 @@ export default function Feed() {
     activeIndexRef.current = 0;
     sectionRefs.current = sectionRefs.current.slice(0, articles.length);
   }, [articles.length]);
+
+  useEffect(() => {
+    const interval = setInterval(async () => {
+      try {
+        const status = await getLiveStatus();
+        if (
+          status &&
+          (status.latest_updated_at !== lastStatus.latestUpdatedAt ||
+            status.breaking_count !== lastStatus.breakingCount)
+        ) {
+          console.log("Live feed status updated, re-fetching feed...", status);
+          loadFeed();
+        }
+      } catch (err) {
+        console.warn("Silent polling error:", err);
+      }
+    }, 20000); // Poll every 20 seconds
+    return () => clearInterval(interval);
+  }, [lastStatus, loadFeed]);
 
   const scrollToArticle = useCallback(
     (targetIndex) => {
@@ -73,8 +99,6 @@ export default function Feed() {
       Math.min(articles.length - 1, Math.round(container.scrollTop / pageHeight))
     );
   }, [articles.length]);
-
-
 
   const handleKeyDown = useCallback(
     (event) => {

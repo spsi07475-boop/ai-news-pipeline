@@ -6,8 +6,8 @@ import AdminUsers from "./AdminUsers";
 import { clearAdminSession, hasAdminSession, loginAdmin } from "../services/newsApi";
 
 function AdminLogin({ onSuccess }) {
-  const [username, setUsername] = useState("demo");
-  const [password, setPassword] = useState("demo123");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 

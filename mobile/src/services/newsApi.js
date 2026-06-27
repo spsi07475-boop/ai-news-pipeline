@@ -127,6 +127,10 @@ export async function loginAdmin(username, password) {
 
 // ── Public News Endpoints ──────────────────────────────────────────────────
 
+export async function getLiveStatus() {
+  return apiFetch("/api/v1/news/live-status");
+}
+
 export async function getHomepage() {
   const data = await apiFetch(`/api/v1/news/homepage?language=${getReaderLanguage()}`);
   return {
@@ -174,8 +178,22 @@ export async function getAdminDashboard() {
   return apiFetch("/api/v1/admin/dashboard");
 }
 
+export async function getAdminArticles(page = 1, pageSize = 100) {
+  const data = await apiFetch(`/api/v1/admin/articles?page=${page}&page_size=${pageSize}`);
+  return {
+    total: data.total || 0,
+    items: (data.items || []).map(adapt),
+  };
+}
+
+export async function updateArticleCategory(id, category) {
+  return apiFetch(`/api/v1/admin/articles/${id}/category`, {
+    method: "PATCH",
+    body: JSON.stringify({ category }),
+  });
+}
+
 export async function getNewsArticles(status = "all", page = 1, page_size = 50) {
-  // Direct story listing.
   const data = await apiFetch(`/api/v1/news/?page=${page}&page_size=${page_size}`);
   return (data.items || []).map(adapt);
 }
