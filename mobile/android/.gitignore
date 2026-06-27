@@ -89,8 +89,8 @@ lint/tmp/
 # Android Profiling
 *.hprof
 
-# Cordova plugins for Capacitor
-capacitor-cordova-android-plugins
+# Cordova plugins for Capacitor are generated and must be tracked
+# capacitor-cordova-android-plugins  ← DO NOT ignore, Gradle needs it
 
 # Copied web assets
 app/src/main/assets/public
