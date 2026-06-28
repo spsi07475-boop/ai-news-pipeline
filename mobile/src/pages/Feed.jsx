@@ -4,7 +4,7 @@ import BookmarkButton from "../components/BookmarkButton";
 import EmptyState from "../components/EmptyState";
 import ErrorState from "../components/ErrorState";
 import ShareButton from "../components/ShareButton";
-import { APP_NAME } from "../constants";
+import { APP_NAME, getReaderLanguage } from "../constants";
 import { formatDate } from "../lib/formatDate";
 import { getCachedLatestNews, getLatestNews, getLiveStatus } from "../services/newsApi";
 
@@ -114,7 +114,9 @@ export default function Feed() {
     },
     [scrollToArticle]
   );
-
+  const prefLang = getReaderLanguage();
+  const preferredArticles = articles.filter((art) => art.language === prefLang);
+  const displayArticles = preferredArticles.length >= 5 ? preferredArticles : articles;
   if (loading) {
     return (
       <div className="min-h-[calc(100dvh-4rem)] bg-patrika-paper px-4 py-6 text-patrika-ink dark:bg-patrika-dark dark:text-white">
@@ -127,7 +129,7 @@ export default function Feed() {
     );
   }
 
-  if (error && articles.length === 0) {
+  if (error && displayArticles.length === 0) {
     return (
       <div className="page-shell">
         <ErrorState message={error} onRetry={() => loadFeed()} />
@@ -135,7 +137,7 @@ export default function Feed() {
     );
   }
 
-  if (!articles.length) {
+  if (!displayArticles.length) {
     return (
       <div className="page-shell">
         <EmptyState title="Feed is empty" message="Published stories will appear here as swipeable cards." />
@@ -151,8 +153,8 @@ export default function Feed() {
       onKeyDown={handleKeyDown}
       className="h-[calc(100dvh-4rem)] overflow-y-auto overscroll-contain snap-y snap-mandatory bg-patrika-paper text-patrika-ink outline-none dark:bg-patrika-dark dark:text-white md:h-[calc(100dvh-4rem)]"
     >
-      {articles.length < 40 ? <div className="sticky top-0 z-20 border-b border-amber-300 bg-amber-50 px-4 py-2 text-center text-xs font-semibold text-amber-900">Only {articles.length} stories are currently available in this language. More stories will appear after the next source refresh.</div> : null}
-      {articles.map((article, index) => (
+      {displayArticles.length < 40 ? <div className="sticky top-0 z-20 border-b border-amber-300 bg-amber-50 px-4 py-2 text-center text-xs font-semibold text-amber-900">Only {displayArticles.length} stories are currently available in this language. More stories will appear after the next source refresh.</div> : null}
+      {displayArticles.map((article, index) => (
         <section
           key={article.id}
           ref={(node) => {

@@ -173,19 +173,10 @@ export async function getNewsByCategory(category) {
     return getLatestNews();
   }
   if (category === "breaking") {
-    const language = getReaderLanguage();
-    let data = await apiFetch(`/api/v1/news/breaking?page=1&page_size=40&language=${language}`);
-    if (!(data.items || []).length) {
-      data = await apiFetch("/api/v1/news/breaking?page=1&page_size=40");
-    }
+    const data = await apiFetch("/api/v1/news/breaking?page=1&page_size=40");
     return (data.items || []).map(adapt);
   }
-  const language = getReaderLanguage();
-  const categoryPath = `/api/v1/news/category/${encodeURIComponent(category)}?page=1&page_size=40`;
-  let data = await apiFetch(
-    `${categoryPath}&language=${language}`
-  );
-  if (!(data.items || []).length) data = await apiFetch(categoryPath);
+  const data = await apiFetch(`/api/v1/news/category/${encodeURIComponent(category)}?page=1&page_size=40`);
   return (data.items || []).map(adapt);
 }
 

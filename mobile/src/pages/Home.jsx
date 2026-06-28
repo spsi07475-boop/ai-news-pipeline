@@ -5,7 +5,7 @@ import EmptyState from "../components/EmptyState";
 import ErrorState from "../components/ErrorState";
 import SkeletonLoader from "../components/SkeletonLoader";
 import NewsCard from "../components/NewsCard";
-import { APP_NAME } from "../constants";
+import { APP_NAME, getReaderLanguage } from "../constants";
 import { getCachedHomepage, getHomepage, getLiveStatus } from "../services/newsApi";
 
 function getSliceWithWrap(arr, start, count) {
@@ -94,18 +94,22 @@ export default function Home() {
     return () => clearInterval(interval);
   }, [lastStatus, loadNews]);
 
-  let breaking = [];
-  let latest = [];
+  const prefLang = getReaderLanguage();
+  const preferredBreaking = rawBreaking.filter((art) => art.language === prefLang);
+  const displayBreaking = preferredBreaking.length > 0 ? preferredBreaking : rawBreaking;
 
-  if (rawBreaking.length > 0 || rawLatest.length > 0) {
+  const preferredLatest = rawLatest.filter((art) => art.language === prefLang);
+  const displayLatest = preferredLatest.length >= 5 ? preferredLatest : rawLatest;
+
+  if (displayBreaking.length > 0 || displayLatest.length > 0) {
     if (refreshCount >= 6) {
       // Mixed format with already shown news
-      breaking = shuffleArray(rawBreaking).slice(0, 1);
-      latest = shuffleArray(rawLatest).slice(0, 3);
+      breaking = shuffleArray(displayBreaking).slice(0, 1);
+      latest = shuffleArray(displayLatest).slice(0, 3);
     } else {
       // Partition slices: new news shows up
-      breaking = getSliceWithWrap(rawBreaking, refreshCount, 1);
-      latest = getSliceWithWrap(rawLatest, refreshCount * 3, 3);
+      breaking = getSliceWithWrap(displayBreaking, refreshCount, 1);
+      latest = getSliceWithWrap(displayLatest, refreshCount * 3, 3);
     }
   }
 

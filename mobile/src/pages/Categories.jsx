@@ -6,7 +6,7 @@ import EmptyState from "../components/EmptyState";
 import ErrorState from "../components/ErrorState";
 import LoadingSkeleton from "../components/LoadingSkeleton";
 import NewsCard from "../components/NewsCard";
-import { APP_NAME, CATEGORIES } from "../constants";
+import { APP_NAME, CATEGORIES, getReaderLanguage } from "../constants";
 import { getNewsByCategory } from "../services/newsApi";
 
 export default function Categories() {
@@ -54,6 +54,10 @@ export default function Categories() {
     setSearchParams(category === "top" ? {} : { category });
   }
 
+  const prefLang = getReaderLanguage();
+  const preferredArticles = articles.filter((art) => art.language === prefLang);
+  const displayArticles = preferredArticles.length >= 5 ? preferredArticles : articles;
+
   return (
     <div className="page-shell">
       <section className="mb-6 space-y-5 border-b border-patrika-line pb-6 dark:border-white/10">
@@ -76,15 +80,15 @@ export default function Categories() {
       </section>
 
       {loading ? <LoadingSkeleton /> : null}
-      {!loading && error && articles.length === 0 ? (
+      {!loading && error && displayArticles.length === 0 ? (
         <ErrorState message={error} onRetry={() => loadCategory()} />
       ) : null}
-      {!loading && !error && articles.length === 0 ? (
+      {!loading && !error && displayArticles.length === 0 ? (
         <EmptyState title={emptyTitle} />
       ) : null}
-      {!loading && articles.length > 0 ? (
+      {!loading && displayArticles.length > 0 ? (
         <div className="grid gap-4 lg:grid-cols-2">
-          {articles.map((article) => (
+          {displayArticles.map((article) => (
             <NewsCard key={article.id} article={article} />
           ))}
         </div>

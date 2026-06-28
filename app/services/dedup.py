@@ -5,11 +5,14 @@ Deduplication utilities.
 """
 
 import hashlib
+import logging
 import re
 from urllib.parse import urldefrag, urlparse, urlunparse
 
 from google.cloud import firestore
 from app.models import ArticleStatus
+
+logger = logging.getLogger(__name__)
 
 
 def _normalize_url(url: str) -> str:
@@ -127,7 +130,11 @@ def jaccard_similarity(set1: set[str], set2: set[str]) -> float:
 
 
 def check_semantic_duplicate(
-    db: firestore.Client, title_en: str, threshold: float | None = None, hours_lookback: int = 24
+    db: firestore.Client,
+    title_en: str,
+    threshold: float | None = None,
+    hours_lookback: int = 24,
+    existing_articles: list[dict] | None = None,
 ) -> tuple[bool, str | None]:
     """
     Check if the article title is semantically similar to any article published
@@ -147,17 +154,18 @@ def check_semantic_duplicate(
     cutoff = datetime.now(timezone.utc) - timedelta(hours=hours_lookback)
     
     try:
-        articles_ref = db.collection("news_articles")
-        # Query recently published articles (limit to 100 to avoid composite index requirements)
-        query = (
-            articles_ref.where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value))
-            .limit(100)
-        )
+        if existing_articles is not None:
+            recent_articles = existing_articles
+        else:
+            articles_ref = db.collection("news_articles")
+            # Query recently published articles (limit to 100 to avoid composite index requirements)
+            query = (
+                articles_ref.where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value))
+                .limit(100)
+            )
+            recent_articles = [doc.to_dict() for doc in query.stream()]
         
-        recent_articles = list(query.stream())
-        
-        for doc in recent_articles:
-            data = doc.to_dict()
+        for data in recent_articles:
             if not data:
                 continue
             
@@ -165,6 +173,12 @@ def check_semantic_duplicate(
             if not pub_at:
                 continue
                 
+            if isinstance(pub_at, str):
+                try:
+                    pub_at = datetime.fromisoformat(pub_at.replace("Z", "+00:00"))
+                except ValueError:
+                    continue
+
             if pub_at.tzinfo is None:
                 pub_at = pub_at.replace(tzinfo=timezone.utc)
                 

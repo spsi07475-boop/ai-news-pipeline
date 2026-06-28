@@ -79,7 +79,13 @@ def _fail_article(db: firestore.Client, article: NewsArticle, error: str) -> Non
         })
 
 
-def _process_article(db: firestore.Client, raw_dict: dict, stats: dict, seen_set: set[str] = None) -> None:
+def _process_article(
+    db: firestore.Client,
+    raw_dict: dict,
+    stats: dict,
+    seen_set: set[str] = None,
+    recent_published: list[dict] | None = None,
+) -> None:
     url = raw_dict.get("original_url", "")
     dedup_key = article_dedup_key(raw_dict)
 
@@ -143,7 +149,11 @@ def _process_article(db: firestore.Client, raw_dict: dict, stats: dict, seen_set
         }
 
         # Semantic check (cross-source deduplication)
-        is_sem_dup, matching_title = check_semantic_duplicate(db, article.title_en or article.raw_title)
+        is_sem_dup, matching_title = check_semantic_duplicate(
+            db,
+            article.title_en or article.raw_title,
+            existing_articles=recent_published
+        )
         if is_sem_dup:
             stats["skipped_dedup"] = stats.get("skipped_dedup", 0) + 1
             article.status = ArticleStatus.REJECTED.value
@@ -204,6 +214,9 @@ def _process_article(db: firestore.Client, raw_dict: dict, stats: dict, seen_set
         doc_ref.set(article.model_dump(exclude={"id"}))
         stats["auto_published"] = stats.get("auto_published", 0) + 1
 
+        if recent_published is not None:
+            recent_published.append(article.model_dump())
+
         if article.is_breaking:
             try:
                 from app.routers.admin import send_breaking_notification
@@ -252,8 +265,20 @@ def run_pipeline(db: firestore.Client, triggered_by: str = "scheduler") -> Pipel
             # Batch check duplicate articles to optimize Firestore read units
             seen_set = batch_check_seen_articles(db, raw_articles)
 
+            # Pre-fetch recent published articles once to optimize semantic checks
+            recent_published = []
+            try:
+                query = (
+                    db.collection("news_articles")
+                    .where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value))
+                    .limit(100)
+                )
+                recent_published = [doc.to_dict() for doc in query.stream()]
+            except Exception as e:
+                logger.error("Failed to pre-fetch published articles for semantic check: %s", e)
+
             for raw_dict in raw_articles:
-                _process_article(db, raw_dict, stats, seen_set)
+                _process_article(db, raw_dict, stats, seen_set, recent_published)
 
             run.status = RunStatus.PARTIAL.value if stats["failed"] > 0 else RunStatus.SUCCESS.value
 
