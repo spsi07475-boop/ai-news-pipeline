@@ -23,6 +23,12 @@ services:
         value: 30
       - key: MAX_ARTICLES_PER_SOURCE
         value: 20
+      - key: PUBLIC_NEWS_WINDOW_DAYS
+        value: 3
+      - key: PUBLIC_NEWS_QUERY_LIMIT
+        value: 120
+      - key: NEWS_TIMEZONE
+        value: Asia/Kolkata
       - key: CORS_ORIGINS
         value: "http://localhost,https://localhost,capacitor://localhost"
       - key: ADMIN_AUTH_REQUIRED

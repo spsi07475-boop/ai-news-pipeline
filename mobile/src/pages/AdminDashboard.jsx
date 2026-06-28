@@ -1,14 +1,14 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { 
   Plus, Edit, Trash2, Check, X, BarChart3, Layers, Activity, 
-  Play, Bell, RefreshCw, Save, Trash, AlertTriangle, Sparkles, CheckCircle2, XCircle,
+  Play, Bell, RefreshCw, Save, Trash, AlertTriangle, Sparkles, CheckCircle2, XCircle, Archive,
 } from "lucide-react";
 import { CATEGORIES } from "../constants";
 import { 
   getAdminDashboard, getLatestNews, createAdminArticle, 
   updateAdminArticle, deleteAdminArticle, getReviewQueue, 
   approveQueueArticle, rejectQueueArticle, triggerEditorialRefresh,
-  toggleBreakingNews, getAdminArticles, updateArticleCategory
+  toggleBreakingNews, getAdminArticles, updateArticleCategory, getNewsArchives, runNewsArchive
 } from "../services/newsApi";
 
 export default function AdminDashboard() {
@@ -17,6 +17,9 @@ export default function AdminDashboard() {
   const [queueItems, setQueueItems] = useState([]);
   const [metrics, setMetrics] = useState(null);
   const [sourceHealth, setSourceHealth] = useState(null);
+  const [archiveInfo, setArchiveInfo] = useState(null);
+  const [archiveLoading, setArchiveLoading] = useState(false);
+  const [archiveRunning, setArchiveRunning] = useState(false);
   
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -45,7 +48,7 @@ export default function AdminDashboard() {
   // Loaders
   const loadArticles = useCallback(async () => {
     try {
-      const data = await getAdminArticles(currentPage, 100);
+      const data = await getAdminArticles(currentPage, 40);
       setArticles(data.items || []);
       setTotalArticles(data.total || 0);
     } catch (err) {
@@ -84,7 +87,40 @@ export default function AdminDashboard() {
 
   useEffect(() => {
     initData();
-  }, [currentPage]);
+  }, [initData]);
+
+  const loadArchives = useCallback(async () => {
+    setArchiveLoading(true);
+    try {
+      setArchiveInfo(await getNewsArchives());
+    } catch (err) {
+      setError(err.message || "Could not load the GitHub news archive.");
+    } finally {
+      setArchiveLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeTab === "archive" && !archiveInfo) loadArchives();
+  }, [activeTab, archiveInfo, loadArchives]);
+
+  const handleArchiveNow = async () => {
+    setArchiveRunning(true);
+    setError("");
+    setSuccessMsg("");
+    try {
+      const result = await runNewsArchive();
+      setSuccessMsg(result.deleted
+        ? `${result.deleted} older stories were safely archived to GitHub and removed from the live feed.`
+        : "The live feed is already within the three-day window.");
+      setArchiveInfo(null);
+      await Promise.all([loadArticles(), loadMetrics()]);
+    } catch (err) {
+      setError(err.message || "Archive could not be completed. No stories were removed.");
+    } finally {
+      setArchiveRunning(false);
+    }
+  };
 
   const handleRefresh = async () => {
     setRefreshing(true);
@@ -310,10 +346,11 @@ export default function AdminDashboard() {
 
       {/* Tabs list */}
       <div className="mb-8 border-b border-patrika-line dark:border-ink-800">
-        <nav className="flex space-x-8" aria-label="Tabs">
+        <nav className="flex gap-6 overflow-x-auto" aria-label="Tabs">
           {[
             { id: "news", label: "News Hub", icon: Layers },
             { id: "queue", label: `Review Queue (${queueItems.length})`, icon: Sparkles },
+            { id: "archive", label: "News Archive", icon: Archive },
             { id: "analytics", label: "Editorial Analytics", icon: BarChart3 },
             { id: "sources", label: "Source Health", icon: Activity },
           ].map((tab) => {
@@ -560,6 +597,56 @@ export default function AdminDashboard() {
                       </div>
                     </div>
                   ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB: Archive */}
+          {activeTab === "archive" && (
+            <div className="space-y-5">
+              <div className="rounded-xl border border-patrika-line bg-white p-5 shadow-sm dark:border-ink-800 dark:bg-ink-900">
+                <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <h2 className="flex items-center gap-2 text-lg font-bold text-patrika-ink dark:text-ink-50">
+                      <Archive className="h-5 w-5 text-patrika-blue" /> Older News Backup
+                    </h2>
+                    <p className="mt-1 text-sm text-ink-500">
+                      Readers see today, yesterday, and the day before yesterday. Older stories are saved to GitHub before removal.
+                    </p>
+                    {archiveInfo?.cutoff && <p className="mt-2 text-xs font-bold text-ink-600 dark:text-ink-300">
+                      Live-window start: {new Date(archiveInfo.cutoff).toLocaleString()}
+                    </p>}
+                  </div>
+                  <button onClick={handleArchiveNow} disabled={archiveRunning || archiveInfo?.configured === false}
+                    className="flex shrink-0 items-center justify-center gap-2 rounded-lg bg-patrika-navy px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50">
+                    <Archive className={`h-4 w-4 ${archiveRunning ? "animate-pulse" : ""}`} />
+                    {archiveRunning ? "Archiving safely..." : "Archive older news now"}
+                  </button>
+                </div>
+              </div>
+
+              {archiveLoading ? (
+                <div className="flex justify-center py-12"><RefreshCw className="h-7 w-7 animate-spin text-patrika-blue" /></div>
+              ) : archiveInfo?.configured === false ? (
+                <div className="rounded-xl border border-amber-300 bg-amber-50 p-5 text-sm font-semibold text-amber-900">
+                  GitHub backup is not configured. Older news will remain in Firestore and will not be deleted.
+                </div>
+              ) : (
+                <div className="overflow-hidden rounded-xl border border-patrika-line bg-white dark:border-ink-800 dark:bg-ink-900">
+                  <div className="border-b border-patrika-line px-5 py-4 dark:border-ink-800">
+                    <h3 className="font-bold text-patrika-ink dark:text-ink-50">Recent GitHub archives</h3>
+                  </div>
+                  {(archiveInfo?.archives || []).length ? (
+                    <ul className="divide-y divide-patrika-line dark:divide-ink-800">
+                      {archiveInfo.archives.slice(0, 20).map((item) => (
+                        <li key={item.name} className="flex items-center justify-between gap-3 px-5 py-3 text-sm">
+                          <span className="min-w-0 truncate font-semibold text-ink-700 dark:text-ink-200">{item.name}</span>
+                          <a href={item.html_url} target="_blank" rel="noreferrer" className="shrink-0 font-bold text-patrika-blue hover:underline">Open in GitHub</a>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : <p className="p-6 text-center text-sm text-ink-500">No older-news archive has been created yet.</p>}
                 </div>
               )}
             </div>

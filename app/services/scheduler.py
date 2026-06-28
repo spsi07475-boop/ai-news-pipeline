@@ -14,7 +14,7 @@ from google.cloud import firestore
 from app.config import settings
 from app.database import get_firestore_client, ping_db, query_to_list_with_timeout
 from app.models import RunStatus, SchedulerLog
-from app.services.maintenance import cleanup_old_records
+from app.services.maintenance import archive_old_published_articles, cleanup_old_records
 from app.services.pipeline import run_pipeline
 from app.services.backup import backup_firestore_to_drive, backup_firestore_to_github
 from app.services.firestore_utils import model_from_doc
@@ -259,8 +259,13 @@ def _scheduled_cleanup() -> None:
     _log_scheduler_event("database_cleanup", "started", "Scheduled cleanup started")
     try:
         db = get_firestore_client()
+        archive_stats = archive_old_published_articles(db)
         stats = cleanup_old_records(db)
-        _log_scheduler_event("database_cleanup", "success", str(stats))
+        _log_scheduler_event(
+            "database_cleanup",
+            "success",
+            str({"news_archive": archive_stats, "cleanup": stats}),
+        )
     except Exception as exc:
         _log_scheduler_event("database_cleanup", "failed", str(exc))
         logger.error("Scheduled database cleanup failed: %s", exc, exc_info=True)

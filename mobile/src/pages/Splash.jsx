@@ -46,15 +46,15 @@ export default function Splash() {
 
       <div className="my-auto flex flex-col items-center text-center max-w-md">
         {/* Clean Custom Logo Banner */}
-        <div className="mb-8">
-          <img src="/icons/logo.png" alt={APP_NAME} className="h-20 w-auto object-contain" />
+        <div className="mb-8 w-[min(88vw,34rem)]">
+          <img src="/icons/logo.png" alt={APP_NAME} className="h-auto w-full object-contain drop-shadow-2xl" />
         </div>
       </div>
 
       {/* Loading Progress Section */}
       <div className="w-full max-w-xs space-y-4">
         <div className="flex justify-between text-xs font-semibold text-blue-200/60 uppercase tracking-wider">
-          <span>Loading Appp</span>
+          <span>Loading App</span>
           <span>{progress}%</span>
         </div>
         

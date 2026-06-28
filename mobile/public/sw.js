@@ -1,8 +1,7 @@
-const CACHE_NAME = "samaya-patrika-static-v2";
+const CACHE_NAME = "samaya-patrika-static-v3";
 const STATIC_ASSETS = [
   "/",
   "/manifest.webmanifest",
-  "/icons/icon.svg",
   "/icons/icon-192.png",
   "/icons/icon-512.png"
 ];

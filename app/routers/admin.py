@@ -30,7 +30,7 @@ from app.schemas import (
     SourceHealthSummary,
 )
 from app.services.monitoring import get_source_health_counts, get_source_health_summary
-from app.services.maintenance import get_database_health
+from app.services.maintenance import archive_old_published_articles, get_database_health, live_news_cutoff
 from app.services.scheduler import get_scheduler_status
 from app.security import require_admin_api_key
 from app.services.firestore_utils import model_from_doc
@@ -232,7 +232,7 @@ def list_backups():
         "X-GitHub-Api-Version": "2022-11-28"
     }
     
-    resp = httpx.get(url, headers=headers)
+    resp = httpx.get(url, headers=headers, timeout=10.0)
     if resp.status_code == 404:
         return {"backups": []}
     
@@ -256,6 +256,57 @@ def list_backups():
     return {"backups": sorted(backups, key=lambda x: x["name"], reverse=True)}
 
 
+@router.get("/archives")
+def list_news_archives():
+    """List dedicated older-news archives without downloading their contents."""
+    if not settings.github_backup_repo or not settings.github_backup_token:
+        return {
+            "configured": False,
+            "cutoff": live_news_cutoff().isoformat(),
+            "archives": [],
+        }
+    url = f"https://api.github.com/repos/{settings.github_backup_repo}/contents/archives"
+    headers = {
+        "Authorization": f"Bearer {settings.github_backup_token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    response = httpx.get(url, headers=headers, timeout=10.0)
+    if response.status_code == 404:
+        items = []
+    elif response.status_code == 200:
+        items = response.json()
+    else:
+        raise HTTPException(response.status_code, detail="Unable to load GitHub news archives.")
+    archives = [
+        {
+            "name": item.get("name"),
+            "size": item.get("size", 0),
+            "html_url": item.get("html_url"),
+        }
+        for item in (items if isinstance(items, list) else [])
+        if item.get("type") == "file" and item.get("name", "").endswith(".json")
+    ]
+    return {
+        "configured": True,
+        "cutoff": live_news_cutoff().isoformat(),
+        "archives": sorted(archives, key=lambda item: item["name"], reverse=True),
+    }
+
+
+@router.post("/archives/run")
+def run_news_archive(db: firestore.Client = Depends(get_db)):
+    """Archive older published news now; deletion only follows a successful upload."""
+    try:
+        return archive_old_published_articles(db)
+    except Exception as exc:
+        logger.error("Manual news archive failed: %s", exc, exc_info=True)
+        raise HTTPException(
+            status_code=503,
+            detail="Archive could not be verified, so no older news was deleted.",
+        ) from exc
+
+
 @router.get("/backups/{filename}")
 def get_backup(filename: str):
     if not settings.github_backup_repo or not settings.github_backup_token:
@@ -268,7 +319,7 @@ def get_backup(filename: str):
         "X-GitHub-Api-Version": "2022-11-28"
     }
     
-    resp = httpx.get(url, headers=headers)
+    resp = httpx.get(url, headers=headers, timeout=10.0)
     if resp.status_code == 404:
         raise HTTPException(status_code=404, detail="Backup not found")
         
@@ -316,7 +367,12 @@ def send_breaking_notification(db: firestore.Client, title: str, article_id: str
             logger.info("No registered device tokens found. Skipping FCM notification.")
             return
 
-        logger.info(f"Sending breaking news FCM notification to {len(tokens)} devices...")
+        article_slug = str(article_id)
+        article_doc = db.collection("news_articles").document(str(article_id)).get()
+        if article_doc.exists:
+            article_slug = str((article_doc.to_dict() or {}).get("slug") or article_id)
+
+        logger.info("Sending breaking-news FCM notification to %s devices...", len(tokens))
         
         # Batch size for MulticastMessage is 500
         batch_size = 500
@@ -324,18 +380,29 @@ def send_breaking_notification(db: firestore.Client, title: str, article_id: str
             chunk = tokens[i : i + batch_size]
             message = messaging.MulticastMessage(
                 notification=messaging.Notification(
-                    title="Breaking News 🚨",
+                    title="Samaya Patrika • Breaking News",
                     body=title,
                 ),
+                android=messaging.AndroidConfig(
+                    priority="high",
+                    notification=messaging.AndroidNotification(
+                        channel_id="breaking-news",
+                        icon="ic_stat_notification",
+                        color="#B22B1D",
+                        sound="default",
+                        visibility="public",
+                    ),
+                ),
                 data={
-                    "articleId": article_id,
+                    "articleId": str(article_id),
+                    "articleSlug": article_slug,
                 },
                 tokens=chunk,
             )
             response = messaging.send_multicast(message)
-            logger.info(f"FCM batch sent: {response.success_count} success, {response.failure_count} failure")
-    except Exception as e:
-        logger.error(f"Failed to send breaking news notification: {e}")
+            logger.info("FCM batch sent: %s success, %s failure", response.success_count, response.failure_count)
+    except Exception:
+        logger.exception("Failed to send breaking-news notification.")
 
 
 class AdminArticlePayload(BaseModel):
@@ -604,12 +671,16 @@ def list_admin_articles(
     """
     page_size = max(40, min(200, page_size))
     try:
-        docs = list(
+        query = (
             db.collection("news_articles")
               .order_by("created_at", direction=firestore.Query.DESCENDING)
-              .stream()
+              .limit(page * page_size)
         )
-        total = len(docs)
+        docs = list(query.stream())
+        try:
+            total = db.collection("news_articles").count().get()[0][0].value
+        except Exception:
+            total = len(docs)
         start = (page - 1) * page_size
         end = start + page_size
         page_docs = docs[start:end]

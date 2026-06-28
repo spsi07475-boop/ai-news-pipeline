@@ -138,6 +138,12 @@ flow; never send or bundle the server-side `API_KEY` from the APK.
 
 - `GET /` - Paginated list of published articles.
 - `GET /homepage` - Top breaking news plus latest articles.
+
+The live reader feed keeps a three-calendar-day window in `Asia/Kolkata`: today,
+yesterday, and the day before yesterday. The daily maintenance job writes older
+published stories to `archives/` in the configured GitHub backup repository and
+only deletes them from Firestore after GitHub confirms the upload. Admins can
+inspect or run this process from the News Archive tab.
 - `GET /breaking` - Paginated breaking news.
 - `GET /category/{category}` - Published articles by category.
 - `GET /search?q=keyword` - Search titles, content, and summaries.

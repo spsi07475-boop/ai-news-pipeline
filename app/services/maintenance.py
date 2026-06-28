@@ -7,10 +7,14 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from google.cloud import firestore
 from app.models import ArticleStatus, PipelineRun
 from app.services.firestore_utils import model_from_doc
+from app.config import settings
+from app.services.backup import archive_articles_to_github
+from app.services.public_cache import clear_public_news_cache
 
 logger = logging.getLogger(__name__)
 
@@ -21,6 +25,72 @@ UNPUBLISHED_ARTICLE_RETENTION_DAYS = 180
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def live_news_cutoff(now: datetime | None = None) -> datetime:
+    """UTC cutoff covering today, yesterday, and the day before yesterday."""
+    tz = ZoneInfo(settings.news_timezone)
+    local_now = (now or _utcnow()).astimezone(tz)
+    local_cutoff = datetime.combine(
+        local_now.date() - timedelta(days=max(1, settings.public_news_window_days) - 1),
+        datetime.min.time(),
+        tzinfo=tz,
+    )
+    return local_cutoff.astimezone(timezone.utc)
+
+
+def article_news_datetime(data: dict[str, Any]) -> datetime | None:
+    value = data.get("original_published_at") or data.get("published_at") or data.get("created_at")
+    if isinstance(value, datetime):
+        return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+    if isinstance(value, str):
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
+        except ValueError:
+            return None
+    return None
+
+
+def archive_old_published_articles(
+    db: firestore.Client,
+    *,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Archive older published news to GitHub, then delete it from the live database."""
+    cutoff = live_news_cutoff(now)
+    old_docs: list[tuple[Any, dict[str, Any]]] = []
+    query = db.collection("news_articles").where(
+        filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)
+    )
+    for doc in query.stream():
+        data = doc.to_dict() or {}
+        news_time = article_news_datetime(data)
+        if news_time and news_time < cutoff:
+            old_docs.append((doc, {"id": doc.id, **data}))
+
+    result: dict[str, Any] = {
+        "cutoff": cutoff.isoformat(),
+        "found": len(old_docs),
+        "archived": 0,
+        "deleted": 0,
+        "archive_url": None,
+    }
+    if not old_docs:
+        return result
+
+    archive_url = archive_articles_to_github([data for _, data in old_docs], cutoff=cutoff)
+    if not archive_url:
+        raise RuntimeError("GitHub archive did not return a file URL; no articles were deleted.")
+
+    result["archive_url"] = archive_url
+    result["archived"] = len(old_docs)
+    for doc, _ in old_docs:
+        doc.reference.delete()
+        result["deleted"] += 1
+    clear_public_news_cache()
+    logger.info("Archived and removed older published news: %s", result)
+    return result
 
 
 def cleanup_old_records(

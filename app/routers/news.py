@@ -16,6 +16,8 @@ from app.models import ArticleStatus, NewsArticle, NewsSource
 from app.schemas import NewsArticleDetail, NewsArticleSummary, PaginatedNews
 from app.services.firestore_utils import model_from_doc
 from app.services.public_cache import get_public_cache, set_public_cache
+from app.services.maintenance import article_news_datetime, live_news_cutoff
+from app.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +79,15 @@ def _matches_language(article: NewsArticle, language: str | None) -> bool:
     return not language or _language(article) == language
 
 
+def _is_live_article(article: NewsArticle) -> bool:
+    return (article_news_datetime(article.model_dump()) or article.created_at) >= live_news_cutoff()
+
+
+def _visible_articles(docs, language: str | None) -> list[NewsArticle]:
+    items = [model_from_doc(NewsArticle, doc) for doc in docs]
+    return [item for item in items if _matches_language(item, language) and _is_live_article(item)]
+
+
 def _display_summary(article: NewsArticle) -> str | None:
     if _language(article) == "kn":
         text = (article.raw_content or "").strip()
@@ -122,11 +133,10 @@ def list_published(
     db: firestore.Client = Depends(get_db),
 ) -> PaginatedNews:
     def build() -> PaginatedNews:
-        query = db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).order_by("published_at", direction=firestore.Query.DESCENDING)
+        query = db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).order_by("published_at", direction=firestore.Query.DESCENDING).limit(settings.public_news_query_limit)
         
         docs = query_to_list_with_timeout(query)
-        all_items = [model_from_doc(NewsArticle, doc) for doc in docs]
-        all_items = [item for item in all_items if _matches_language(item, language)]
+        all_items = _visible_articles(docs, language)
         all_items.sort(key=_sort_key)
         
         total = len(all_items)
@@ -163,14 +173,12 @@ def get_homepage(
         sources = _get_sources_map(db)
         
         breaking_docs = query_to_list_with_timeout(db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).where(filter=firestore.FieldFilter("is_breaking", "==", True)).order_by("published_at", direction=firestore.Query.DESCENDING).limit(20))
-        breaking = [model_from_doc(NewsArticle, doc) for doc in breaking_docs]
-        breaking = [item for item in breaking if _matches_language(item, language)]
+        breaking = _visible_articles(breaking_docs, language)
         breaking.sort(key=_sort_key)
         breaking = breaking[:25]
         
         latest_docs = query_to_list_with_timeout(db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).where(filter=firestore.FieldFilter("is_breaking", "==", False)).order_by("published_at", direction=firestore.Query.DESCENDING).limit(50))
-        latest = [model_from_doc(NewsArticle, doc) for doc in latest_docs]
-        latest = [item for item in latest if _matches_language(item, language)]
+        latest = _visible_articles(latest_docs, language)
         latest.sort(key=_sort_key)
         latest = latest[:40]
 
@@ -199,11 +207,10 @@ def list_breaking(
     db: firestore.Client = Depends(get_db),
 ) -> PaginatedNews:
     def build() -> PaginatedNews:
-        query = db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).where(filter=firestore.FieldFilter("is_breaking", "==", True)).order_by("published_at", direction=firestore.Query.DESCENDING)
+        query = db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).where(filter=firestore.FieldFilter("is_breaking", "==", True)).order_by("published_at", direction=firestore.Query.DESCENDING).limit(settings.public_news_query_limit)
         
         docs = query_to_list_with_timeout(query)
-        all_items = [model_from_doc(NewsArticle, doc) for doc in docs]
-        all_items = [item for item in all_items if _matches_language(item, language)]
+        all_items = _visible_articles(docs, language)
         all_items.sort(key=_sort_key)
         
         total = len(all_items)
@@ -262,11 +269,10 @@ def list_category(
     
     def build() -> PaginatedNews:
         target_category = cat_mapping.get(cat_param) or category.title()
-        query = db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).where(filter=firestore.FieldFilter("category", "==", target_category)).order_by("published_at", direction=firestore.Query.DESCENDING)
+        query = db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).where(filter=firestore.FieldFilter("category", "==", target_category)).order_by("published_at", direction=firestore.Query.DESCENDING).limit(settings.public_news_query_limit)
         
         docs = query_to_list_with_timeout(query)
-        all_items = [model_from_doc(NewsArticle, doc) for doc in docs]
-        all_items = [item for item in all_items if _matches_language(item, language)]
+        all_items = _visible_articles(docs, language)
         all_items.sort(key=_sort_key)
         
         total = len(all_items)
@@ -305,7 +311,7 @@ def search_news(
 ) -> PaginatedNews:
     def build() -> PaginatedNews:
         # Firestore doesn't support full-text search out of the box, filtering in memory for demo
-        docs = query_to_list_with_timeout(db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)))
+        docs = query_to_list_with_timeout(db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).order_by("published_at", direction=firestore.Query.DESCENDING).limit(settings.public_news_query_limit))
         
         q_lower = q.lower()
         matched_items = []
@@ -319,7 +325,7 @@ def search_news(
                 q_lower in str(data.get("summary", "")).lower()
             ):
                 article = model_from_doc(NewsArticle, doc)
-                if _matches_language(article, language):
+                if _matches_language(article, language) and _is_live_article(article):
                     matched_items.append(article)
                 
         matched_items.sort(key=_sort_key)
@@ -365,6 +371,8 @@ def get_article_by_slug(
             )
             
         article = model_from_doc(NewsArticle, docs[0])
+        if not _is_live_article(article):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="This article has moved to the archive.")
         sources = _get_sources_map(db)
         source = sources.get(article.source_id)
         original_published_at = article.original_published_at
@@ -461,4 +469,3 @@ def get_live_status(db: firestore.Client = Depends(get_db)) -> dict:
     except (GoogleAPICallError, QueryTimeoutError, TimeoutError) as exc:
         _log_firestore_unavailable("live_status", exc)
         return {"latest_updated_at": None, "breaking_count": 0, "total_articles": 0}
-

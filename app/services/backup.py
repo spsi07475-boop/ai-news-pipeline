@@ -10,6 +10,8 @@ from datetime import datetime, timezone
 import io
 import base64
 import httpx
+import time
+from collections import defaultdict
 from typing import Optional
 
 from google.oauth2.service_account import Credentials
@@ -23,6 +25,130 @@ logger = logging.getLogger(__name__)
 
 SCOPES = ['https://www.googleapis.com/auth/drive.file', 'https://www.googleapis.com/auth/drive.metadata.readonly']
 BACKUP_COLLECTIONS = ["news_articles", "news_sources", "review_queue", "pipeline_runs"]
+
+
+def _github_request(method: str, url: str, **kwargs) -> httpx.Response:
+    """Retry temporary GitHub/network failures with short exponential backoff."""
+    last_error: Exception | None = None
+    for attempt in range(3):
+        try:
+            request = httpx.put if method == "PUT" else httpx.get
+            response = request(url, **kwargs)
+            if response.status_code not in (408, 429, 500, 502, 503, 504):
+                return response
+            last_error = RuntimeError(f"GitHub returned {response.status_code}")
+        except (httpx.TimeoutException, httpx.NetworkError) as exc:
+            last_error = exc
+        if attempt < 2:
+            time.sleep(0.25 * (2 ** attempt))
+    raise RuntimeError("GitHub backup failed after 3 attempts") from last_error
+
+
+def _upload_json_to_github(
+    payload_data: dict,
+    *,
+    path: str,
+    message: str,
+    sha: str | None = None,
+) -> Optional[str]:
+    if not settings.github_backup_repo or not settings.github_backup_token:
+        raise ValueError("GitHub backup repository or token not set.")
+
+    encoded_content = base64.b64encode(
+        json.dumps(payload_data, default=str).encode("utf-8")
+    ).decode("utf-8")
+    repo = settings.github_backup_repo
+    branch = settings.github_backup_branch or "main"
+    url = f"https://api.github.com/repos/{repo}/contents/{path}"
+    headers = {
+        "Authorization": f"Bearer {settings.github_backup_token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    body = {"message": message, "content": encoded_content, "branch": branch}
+    if sha:
+        body["sha"] = sha
+    response = _github_request(
+        "PUT",
+        url,
+        headers=headers,
+        json=body,
+        timeout=30.0,
+    )
+    if response.status_code not in (200, 201):
+        response.raise_for_status()
+    return response.json().get("content", {}).get("html_url")
+
+
+def archive_articles_to_github(articles: list[dict], *, cutoff: datetime) -> Optional[str]:
+    """Upsert deduplicated monthly archives so retries never repeat an article."""
+    if not articles:
+        return None
+    now = datetime.now(timezone.utc)
+    groups: dict[str, list[dict]] = defaultdict(list)
+    for article in articles:
+        value = article.get("original_published_at") or article.get("published_at") or article.get("created_at")
+        try:
+            parsed = value if isinstance(value, datetime) else datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            bucket = parsed.strftime("%Y-%m")
+        except (TypeError, ValueError):
+            bucket = "unknown-date"
+        groups[bucket].append(article)
+
+    repo = settings.github_backup_repo
+    branch = settings.github_backup_branch or "main"
+    headers = {
+        "Authorization": f"Bearer {settings.github_backup_token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    last_url = None
+    for bucket, new_articles in sorted(groups.items()):
+        path = f"archives/news_{bucket}.json"
+        api_url = f"https://api.github.com/repos/{repo}/contents/{path}"
+        existing: list[dict] = []
+        sha = None
+        current_url = None
+        response = _github_request("GET", api_url, headers=headers, params={"ref": branch}, timeout=15.0)
+        if response.status_code == 200:
+            remote = response.json()
+            sha = remote.get("sha")
+            current_url = remote.get("html_url")
+            try:
+                decoded = json.loads(base64.b64decode(remote.get("content", "")).decode("utf-8"))
+                existing = decoded.get("news_articles", [])
+            except (ValueError, UnicodeDecodeError):
+                raise RuntimeError(f"Existing archive {path} is invalid; refusing to overwrite it.")
+        elif response.status_code != 404:
+            response.raise_for_status()
+
+        by_id = {str(item.get("id")): item for item in existing if item.get("id")}
+        before = len(by_id)
+        for item in new_articles:
+            if item.get("id"):
+                by_id[str(item["id"])] = item
+        if len(by_id) == before and current_url:
+            last_url = current_url
+            continue
+
+        merged = list(by_id.values())
+        payload = {
+            "_metadata": {
+                "updated_at": now.isoformat(),
+                "live_window_cutoff": cutoff.isoformat(),
+                "article_count": len(merged),
+                "source": settings.app_name,
+                "deduplication_key": "article.id",
+            },
+            "news_articles": merged,
+        }
+        last_url = _upload_json_to_github(
+            payload,
+            path=path,
+            message=f"archive {len(new_articles)} older news articles into {bucket}",
+            sha=sha,
+        )
+    return last_url
 
 
 def build_firestore_backup_payload() -> dict:
@@ -108,38 +234,15 @@ def backup_firestore_to_github() -> Optional[str]:
         
     try:
         backup_data = build_firestore_backup_payload()
-        json_data = json.dumps(backup_data, default=str).encode('utf-8')
-        encoded_content = base64.b64encode(json_data).decode('utf-8')
-        
         now_str = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
         filename = f"firestore_backup_{now_str}.json"
-        
-        # GitHub API Put content
-        repo = settings.github_backup_repo
-        branch = settings.github_backup_branch or "main"
-        url = f"https://api.github.com/repos/{repo}/contents/backups/{filename}"
-        
-        headers = {
-            "Authorization": f"Bearer {settings.github_backup_token}",
-            "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2022-11-28"
-        }
-        
-        payload = {
-            "message": f"database backup: {filename}",
-            "content": encoded_content,
-            "branch": branch
-        }
-        
-        resp = httpx.put(url, headers=headers, json=payload, timeout=30.0)
-        
-        if resp.status_code in (200, 201):
-            file_url = resp.json().get("content", {}).get("html_url")
-            logger.info(f"Backup uploaded to GitHub successfully: {file_url}")
-            return file_url
-        else:
-            logger.error(f"Failed to upload backup to GitHub. Status: {resp.status_code}, Response: {resp.text}")
-            resp.raise_for_status()
+        file_url = _upload_json_to_github(
+            backup_data,
+            path=f"backups/{filename}",
+            message=f"database backup: {filename}",
+        )
+        logger.info(f"Backup uploaded to GitHub successfully: {file_url}")
+        return file_url
             
     except Exception as e:
         logger.error(f"GitHub backup failed: {e}", exc_info=True)

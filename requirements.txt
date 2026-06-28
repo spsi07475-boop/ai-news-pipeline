@@ -48,5 +48,4 @@ openai>=1.30.0
 pytest>=8.2.0
 pytest-asyncio>=0.23.0
 httpx>=0.27.0          # also used by TestClient
-httpx2>=2.4.0          # used by Starlette/FastAPI TestClient
 google-cloud-firestore>=2.15.0

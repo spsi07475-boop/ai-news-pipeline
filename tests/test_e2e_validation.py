@@ -636,8 +636,8 @@ class TestNewsEndpoints:
 
     def test_public_time_uses_source_publish_time_not_pipeline_time(self, client, db):
         src = _make_source(db, name="The Hindu", domain="thehindu.test")
-        source_time = datetime(2026, 6, 25, 10, 30, tzinfo=timezone.utc)
-        pipeline_time = datetime(2026, 6, 25, 10, 50, tzinfo=timezone.utc)
+        source_time = datetime.now(timezone.utc) - timedelta(days=1)
+        pipeline_time = source_time + timedelta(minutes=20)
         article = _make_published_article(
             db,
             src,

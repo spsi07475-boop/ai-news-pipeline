@@ -16,8 +16,8 @@ android {
     defaultConfig {
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 3
-        versionName "1.2.0"
+        versionCode 4
+        versionName "1.3.1"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir
@@ -29,12 +29,14 @@ android {
         user {
             dimension "mode"
             applicationId "com.samayapatrika.app"
-            resValue "string", "app_name", "Samaya Patrika"
+            resValue "string", "app_name", "Samaya Patrika (User)"
+            resValue "string", "title_activity_main", "Samaya Patrika (User)"
         }
         admin {
             dimension "mode"
             applicationId "com.samayapatrika.admin"
-            resValue "string", "app_name", "Samaya Patrika Admin"
+            resValue "string", "app_name", "Admin SP"
+            resValue "string", "title_activity_main", "Admin SP"
         }
     }
     signingConfigs {

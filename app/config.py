@@ -57,6 +57,9 @@ class Settings(BaseSettings):
     semantic_dedup_threshold: float = 0.35
     public_news_cache_ttl_seconds: int = 300
     public_news_stale_cache_seconds: int = 86400
+    public_news_window_days: int = 3
+    public_news_query_limit: int = 120
+    news_timezone: str = "Asia/Kolkata"
 
     # ── Translation ────────────────────────────────────────────────
     translation_provider: Literal["google_free", "deepl", "openai"] = "google_free"

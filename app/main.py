@@ -12,6 +12,7 @@ from typing import AsyncGenerator
 
 from fastapi import FastAPI, Request, status, HTTPException, Security, Depends
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.security import APIKeyHeader
 from fastapi.responses import JSONResponse
 import httpx
@@ -96,6 +97,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(GZipMiddleware, minimum_size=700)
 
 
 @app.exception_handler(Exception)

@@ -186,6 +186,14 @@ export async function getAdminArticles(page = 1, pageSize = 100) {
   };
 }
 
+export async function getNewsArchives() {
+  return apiFetch("/api/v1/admin/archives");
+}
+
+export async function runNewsArchive() {
+  return apiFetch("/api/v1/admin/archives/run", { method: "POST" });
+}
+
 export async function updateArticleCategory(id, category) {
   return apiFetch(`/api/v1/admin/articles/${id}/category`, {
     method: "PATCH",
