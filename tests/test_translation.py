@@ -91,7 +91,9 @@ def test_translate_fails_after_3_attempts(mock_post):
             translate_to_english("ಕನ್ನಡ ಲೇಖನ", source_lang="kn")
 
 
-def test_pipeline_preserves_kannada_without_translation(db):
+@patch("app.services.translator.translate_to_english")
+def test_pipeline_translates_kannada_to_english(mock_translate, db):
+    mock_translate.return_value = ("Translated text", "mock_provider")
     from app.models import NewsSource
     # Setup test source
     source = NewsSource(name="Test Source", domain="testtrans.com", feed_url="http://testtrans.com")
@@ -109,15 +111,14 @@ def test_pipeline_preserves_kannada_without_translation(db):
     stats = {}
     _process_article(db, raw_article, stats)
 
-    # Kannada remains Kannada and publishes without calling a translator.
     saved_article = db.query(NewsArticle).filter_by(original_url="https://testtrans.com/failed-translation").first()
     assert saved_article is not None
     assert saved_article.status == ArticleStatus.PUBLISHED
     assert saved_article.original_language == "kn"
-    assert saved_article.title_en is None
-    assert saved_article.content_en is None
+    assert saved_article.title_en == "Translated text"
+    assert saved_article.content_en == "Translated text"
     assert "ಕನ್ನಡ" in saved_article.raw_title
-    assert stats.get("translated", 0) == 0
+    assert stats.get("translated", 0) == 1
 
 
 @patch("app.services.translator._translate_deepl")

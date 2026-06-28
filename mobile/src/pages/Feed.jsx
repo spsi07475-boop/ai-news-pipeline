@@ -114,9 +114,7 @@ export default function Feed() {
     },
     [scrollToArticle]
   );
-  const prefLang = getReaderLanguage();
-  const preferredArticles = articles.filter((art) => art.language === prefLang);
-  const displayArticles = preferredArticles.length >= 5 ? preferredArticles : articles;
+  const displayArticles = articles;
   if (loading) {
     return (
       <div className="min-h-[calc(100dvh-4rem)] bg-patrika-paper px-4 py-6 text-patrika-ink dark:bg-patrika-dark dark:text-white">

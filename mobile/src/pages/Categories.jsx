@@ -54,9 +54,7 @@ export default function Categories() {
     setSearchParams(category === "top" ? {} : { category });
   }
 
-  const prefLang = getReaderLanguage();
-  const preferredArticles = articles.filter((art) => art.language === prefLang);
-  const displayArticles = preferredArticles.length >= 5 ? preferredArticles : articles;
+  const displayArticles = articles;
 
   return (
     <div className="page-shell">

@@ -65,10 +65,13 @@ def _uploaded_at(article: NewsArticle):
     return article.published_at or article.created_at
 
 
-def _sort_key(article: NewsArticle):
+def _sort_key(article: NewsArticle, preferred_language: str | None = None):
     display_time = _source_published_at(article)
     timestamp = display_time.timestamp() if display_time else 0
-    return (getattr(article, "priority", 4), -timestamp)
+    lang_priority = 0
+    if preferred_language and _language(article) != preferred_language:
+        lang_priority = 1
+    return (lang_priority, getattr(article, "priority", 4), -timestamp)
 
 
 def _language(article: NewsArticle) -> str:
@@ -76,7 +79,9 @@ def _language(article: NewsArticle) -> str:
 
 
 def _matches_language(article: NewsArticle, language: str | None) -> bool:
-    return not language or _language(article) == language
+    if language == "en":
+        return article.title_en is not None
+    return True
 
 
 def _is_live_article(article: NewsArticle) -> bool:
@@ -85,32 +90,41 @@ def _is_live_article(article: NewsArticle) -> bool:
 
 def _visible_articles(docs, language: str | None) -> list[NewsArticle]:
     items = [model_from_doc(NewsArticle, doc) for doc in docs]
-    return [item for item in items if _matches_language(item, language) and _is_live_article(item)]
+    matched = [item for item in items if _matches_language(item, language)]
+    
+    live_matched = [item for item in matched if _is_live_article(item)]
+    if len(live_matched) < 10:
+        return matched
+    return live_matched
 
 
-def _display_summary(article: NewsArticle) -> str | None:
-    if _language(article) == "kn":
+def _display_summary(article: NewsArticle, preferred_language: str | None = None) -> str | None:
+    if preferred_language == "kn" and _language(article) == "kn":
         text = (article.raw_content or "").strip()
         return f"{text[:240].rstrip()}…" if len(text) > 240 else text
     return article.summary
 
 
-def _to_summary(article: NewsArticle, source: NewsSource | None) -> NewsArticleSummary:
+def _to_summary(article: NewsArticle, source: NewsSource | None, preferred_language: str | None = None) -> NewsArticleSummary:
     original_published_at = article.original_published_at
     source_published_at = _source_published_at(article)
     uploaded_at = _uploaded_at(article)
 
+    show_kn = (preferred_language == "kn" and _language(article) == "kn")
+    title = article.raw_title if show_kn else (article.title_en or article.raw_title)
+    summary = _display_summary(article, preferred_language)
+
     return NewsArticleSummary(
         id=article.id,
         slug=article.slug,
-        title=article.raw_title if _language(article) == "kn" else (article.title_en or article.raw_title),
-        summary=_display_summary(article),
+        title=title,
+        summary=summary,
         category=article.category,
         tags=article.tags,
         image_url=article.image_url,
         author=article.author,
         is_breaking=article.is_breaking,
-        language=_language(article),
+        language="kn" if show_kn else "en",
         source_name=source.name if source else "Unknown",
         source_domain=source.domain if source else "unknown",
         source_url=article.original_url,
@@ -137,7 +151,7 @@ def list_published(
         
         docs = query_to_list_with_timeout(query)
         all_items = _visible_articles(docs, language)
-        all_items.sort(key=_sort_key)
+        all_items.sort(key=lambda a: _sort_key(a, language))
         
         total = len(all_items)
         start = (page - 1) * page_size
@@ -150,7 +164,7 @@ def list_published(
             total=total,
             page=page,
             page_size=page_size,
-            items=[_to_summary(a, sources.get(a.source_id)) for a in items],
+            items=[_to_summary(a, sources.get(a.source_id), language) for a in items],
         )
 
     return _with_public_cache(
@@ -182,16 +196,16 @@ def get_homepage(
         )
         visible = _visible_articles(docs, language)
         breaking = [item for item in visible if item.is_breaking]
-        breaking.sort(key=_sort_key)
+        breaking.sort(key=lambda a: _sort_key(a, language))
         breaking = breaking[:20]
 
         latest = [item for item in visible if not item.is_breaking]
-        latest.sort(key=_sort_key)
+        latest.sort(key=lambda a: _sort_key(a, language))
         latest = latest[:40]
 
         return {
-            "breaking": [_to_summary(a, sources.get(a.source_id)) for a in breaking],
-            "latest": [_to_summary(a, sources.get(a.source_id)) for a in latest],
+            "breaking": [_to_summary(a, sources.get(a.source_id), language) for a in breaking],
+            "latest": [_to_summary(a, sources.get(a.source_id), language) for a in latest],
         }
 
     return _with_public_cache(
@@ -218,7 +232,7 @@ def list_breaking(
         
         docs = query_to_list_with_timeout(query)
         all_items = _visible_articles(docs, language)
-        all_items.sort(key=_sort_key)
+        all_items.sort(key=lambda a: _sort_key(a, language))
         
         total = len(all_items)
         start = (page - 1) * page_size
@@ -231,7 +245,7 @@ def list_breaking(
             total=total,
             page=page,
             page_size=page_size,
-            items=[_to_summary(a, sources.get(a.source_id)) for a in items],
+            items=[_to_summary(a, sources.get(a.source_id), language) for a in items],
         )
 
     return _with_public_cache(
@@ -280,7 +294,7 @@ def list_category(
         
         docs = query_to_list_with_timeout(query)
         all_items = _visible_articles(docs, language)
-        all_items.sort(key=_sort_key)
+        all_items.sort(key=lambda a: _sort_key(a, language))
         
         total = len(all_items)
         start = (page - 1) * page_size
@@ -293,7 +307,7 @@ def list_category(
             total=total,
             page=page,
             page_size=page_size,
-            items=[_to_summary(a, sources.get(a.source_id)) for a in items],
+            items=[_to_summary(a, sources.get(a.source_id), language) for a in items],
         )
 
     return _with_public_cache(
@@ -335,7 +349,7 @@ def search_news(
                 if _matches_language(article, language) and _is_live_article(article):
                     matched_items.append(article)
                 
-        matched_items.sort(key=_sort_key)
+        matched_items.sort(key=lambda a: _sort_key(a, language))
         
         total = len(matched_items)
         start = (page - 1) * page_size
@@ -348,7 +362,7 @@ def search_news(
             total=total,
             page=page,
             page_size=page_size,
-            items=[_to_summary(a, sources.get(a.source_id)) for a in items],
+            items=[_to_summary(a, sources.get(a.source_id), language) for a in items],
         )
 
     return _with_public_cache(
@@ -366,6 +380,7 @@ def search_news(
 )
 def get_article_by_slug(
     slug: str,
+    language: str | None = Query(default=None, pattern="^(en|kn)$"),
     db: firestore.Client = Depends(get_db),
 ) -> NewsArticleDetail:
     def build() -> NewsArticleDetail:
@@ -386,18 +401,23 @@ def get_article_by_slug(
         source_published_at = _source_published_at(article)
         uploaded_at = _uploaded_at(article)
 
+        show_kn = (language == "kn" and _language(article) == "kn")
+        title = article.raw_title if show_kn else (article.title_en or article.raw_title)
+        content = article.raw_content if show_kn else (article.content_en or article.raw_content)
+        summary = _display_summary(article, language)
+
         return NewsArticleDetail(
             id=article.id,
             slug=article.slug,
-            title=article.raw_title if _language(article) == "kn" else (article.title_en or article.raw_title),
-            content=article.raw_content if _language(article) == "kn" else (article.content_en or article.raw_content),
-            summary=_display_summary(article),
+            title=title,
+            content=content,
+            summary=summary,
             category=article.category,
             tags=article.tags,
             image_url=article.image_url,
             author=article.author,
             is_breaking=article.is_breaking,
-            language=_language(article),
+            language="kn" if show_kn else "en",
             source_name=source.name if source else "Unknown",
             source_domain=source.domain if source else "unknown",
             source_url=article.original_url,
@@ -412,7 +432,7 @@ def get_article_by_slug(
         )
 
     result = _with_public_cache(
-        f"news:article:{slug}",
+        f"news:article:{slug}:{language or 'all'}",
         "get_article_by_slug",
         build,
         lambda: None,

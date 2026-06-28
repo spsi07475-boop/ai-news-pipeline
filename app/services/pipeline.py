@@ -163,11 +163,16 @@ def _process_article(
             return
 
         if detected_language == "kn":
-            words = (clean_content or "").split()
-            summary = " ".join(words[:50])
-            enriched = {**translated, "summary": summary, "quality_score": 10.0 if summary else 0.0}
-        else:
-            enriched = process_ai_enrichment(translated)
+            try:
+                from app.services.translator import translate_article
+                translated = translate_article(translated)
+                article.title_en = translated.get("title_en")
+                article.content_en = translated.get("content_en")
+                stats["translated"] = stats.get("translated", 0) + 1
+            except Exception as e:
+                logger.error("Failed to translate Kannada article: %s", e)
+
+        enriched = process_ai_enrichment(translated)
         article.summary = enriched.get("summary")
         article.quality_score = enriched.get("quality_score", 0.0)
 

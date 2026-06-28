@@ -94,12 +94,8 @@ export default function Home() {
     return () => clearInterval(interval);
   }, [lastStatus, loadNews]);
 
-  const prefLang = getReaderLanguage();
-  const preferredBreaking = rawBreaking.filter((art) => art.language === prefLang);
-  const displayBreaking = preferredBreaking.length > 0 ? preferredBreaking : rawBreaking;
-
-  const preferredLatest = rawLatest.filter((art) => art.language === prefLang);
-  const displayLatest = preferredLatest.length >= 5 ? preferredLatest : rawLatest;
+  const displayBreaking = rawBreaking;
+  const displayLatest = rawLatest;
 
   if (displayBreaking.length > 0 || displayLatest.length > 0) {
     if (refreshCount >= 6) {

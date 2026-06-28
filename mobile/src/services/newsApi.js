@@ -152,7 +152,8 @@ export async function getLiveStatus() {
 }
 
 export async function getHomepage() {
-  const data = await apiFetch("/api/v1/news/homepage");
+  const language = getReaderLanguage();
+  const data = await apiFetch(`/api/v1/news/homepage?language=${language}`);
   const adapted = {
     breaking: (data.breaking || []).map(adapt),
     latest:   (data.latest   || []).map(adapt),
@@ -162,7 +163,8 @@ export async function getHomepage() {
 }
 
 export async function getLatestNews() {
-  const data = await apiFetch("/api/v1/news/?page=1&page_size=40");
+  const language = getReaderLanguage();
+  const data = await apiFetch(`/api/v1/news/?page=1&page_size=40&language=${language}`);
   const adapted = (data.items || []).map(adapt);
   writeNewsCache(LATEST_CACHE_KEY, adapted);
   return adapted;
@@ -172,11 +174,12 @@ export async function getNewsByCategory(category) {
   if (!category || category === "top") {
     return getLatestNews();
   }
+  const language = getReaderLanguage();
   if (category === "breaking") {
-    const data = await apiFetch("/api/v1/news/breaking?page=1&page_size=40");
+    const data = await apiFetch(`/api/v1/news/breaking?page=1&page_size=40&language=${language}`);
     return (data.items || []).map(adapt);
   }
-  const data = await apiFetch(`/api/v1/news/category/${encodeURIComponent(category)}?page=1&page_size=40`);
+  const data = await apiFetch(`/api/v1/news/category/${encodeURIComponent(category)}?page=1&page_size=40&language=${language}`);
   return (data.items || []).map(adapt);
 }
 
@@ -193,7 +196,8 @@ export async function searchNews(query) {
 }
 
 export async function getArticleBySlug(slug) {
-  const data = await apiFetch(`/api/v1/news/article/${encodeURIComponent(slug)}`);
+  const language = getReaderLanguage();
+  const data = await apiFetch(`/api/v1/news/article/${encodeURIComponent(slug)}?language=${language}`);
   return adapt(data);
 }
 
