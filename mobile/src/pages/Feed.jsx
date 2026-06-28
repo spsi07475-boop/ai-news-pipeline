@@ -6,11 +6,12 @@ import ErrorState from "../components/ErrorState";
 import ShareButton from "../components/ShareButton";
 import { APP_NAME } from "../constants";
 import { formatDate } from "../lib/formatDate";
-import { getLatestNews, getLiveStatus } from "../services/newsApi";
+import { getCachedLatestNews, getLatestNews, getLiveStatus } from "../services/newsApi";
 
 export default function Feed() {
-  const [articles, setArticles] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const cachedArticles = getCachedLatestNews();
+  const [articles, setArticles] = useState(cachedArticles || []);
+  const [loading, setLoading] = useState(!cachedArticles);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const containerRef = useRef(null);
@@ -21,7 +22,7 @@ export default function Feed() {
 
   const loadFeed = useCallback(async ({ refresh = false } = {}) => {
     if (refresh) setRefreshing(true);
-    else setLoading(true);
+    else if (!getCachedLatestNews()) setLoading(true);
     setError("");
 
     try {

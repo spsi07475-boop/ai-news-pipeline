@@ -171,14 +171,21 @@ def get_homepage(
 ) -> dict:
     def build() -> dict:
         sources = _get_sources_map(db)
-        
-        breaking_docs = query_to_list_with_timeout(db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).where(filter=firestore.FieldFilter("is_breaking", "==", True)).order_by("published_at", direction=firestore.Query.DESCENDING).limit(20))
-        breaking = _visible_articles(breaking_docs, language)
+
+        # One bounded article query is noticeably faster on a cold Render/
+        # Firestore connection than separate breaking and latest queries.
+        docs = query_to_list_with_timeout(
+            db.collection("news_articles")
+            .where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value))
+            .order_by("published_at", direction=firestore.Query.DESCENDING)
+            .limit(80)
+        )
+        visible = _visible_articles(docs, language)
+        breaking = [item for item in visible if item.is_breaking]
         breaking.sort(key=_sort_key)
-        breaking = breaking[:25]
-        
-        latest_docs = query_to_list_with_timeout(db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).where(filter=firestore.FieldFilter("is_breaking", "==", False)).order_by("published_at", direction=firestore.Query.DESCENDING).limit(50))
-        latest = _visible_articles(latest_docs, language)
+        breaking = breaking[:20]
+
+        latest = [item for item in visible if not item.is_breaking]
         latest.sort(key=_sort_key)
         latest = latest[:40]
 

@@ -6,7 +6,7 @@ import ErrorState from "../components/ErrorState";
 import SkeletonLoader from "../components/SkeletonLoader";
 import NewsCard from "../components/NewsCard";
 import { APP_NAME } from "../constants";
-import { getHomepage, getLiveStatus } from "../services/newsApi";
+import { getCachedHomepage, getHomepage, getLiveStatus } from "../services/newsApi";
 
 function getSliceWithWrap(arr, start, count) {
   if (!arr || arr.length === 0) return [];
@@ -32,11 +32,12 @@ function shuffleArray(array) {
 }
 
 export default function Home() {
+  const cachedHomepage = getCachedHomepage();
   const navigate = useNavigate();
-  const [rawBreaking, setRawBreaking] = useState([]);
-  const [rawLatest, setRawLatest] = useState([]);
+  const [rawBreaking, setRawBreaking] = useState(cachedHomepage?.breaking || []);
+  const [rawLatest, setRawLatest] = useState(cachedHomepage?.latest || []);
   const [refreshCount, setRefreshCount] = useState(0);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!cachedHomepage);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [lastStatus, setLastStatus] = useState({ latestUpdatedAt: null, breakingCount: 0 });
@@ -44,10 +45,8 @@ export default function Home() {
   const loadNews = useCallback(async ({ refresh = false } = {}) => {
     if (refresh) {
       setRefreshing(true);
-      // Simulate network request duration for loading indicator spinner UX
-      await new Promise((resolve) => setTimeout(resolve, 600));
       setRefreshCount((prev) => prev + 1);
-    } else {
+    } else if (!getCachedHomepage()) {
       setLoading(true);
       setRefreshCount(0);
     }
