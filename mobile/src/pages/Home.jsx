@@ -97,6 +97,9 @@ export default function Home() {
   const displayBreaking = rawBreaking;
   const displayLatest = rawLatest;
 
+  let breaking = [];
+  let latest = [];
+
   if (displayBreaking.length > 0 || displayLatest.length > 0) {
     if (refreshCount >= 6) {
       // Mixed format with already shown news
