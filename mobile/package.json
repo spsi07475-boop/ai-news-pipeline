@@ -10,6 +10,8 @@
     "build:user": "vite build --mode user",
     "build:admin": "vite build --mode admin",
     "preview": "vite preview --host 0.0.0.0",
+    "preview:user": "vite preview --outDir dist-user --port 4173 --host 127.0.0.1",
+    "preview:admin": "vite preview --outDir dist-admin --port 4174 --host 127.0.0.1",
     "cap:sync": "npm run build && npx cap sync",
     "cap:sync-user": "node scripts/sync-flavor.cjs user",
     "cap:sync-admin": "node scripts/sync-flavor.cjs admin",
