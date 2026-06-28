@@ -534,8 +534,13 @@ class TestReviewQueue:
 
         r = client.get("/api/v1/admin/queue")
         assert r.json()["total"] >= 1
-        titles = [item["article_title"] for item in r.json()["items"]]
+        queue_items = r.json()["items"]
+        titles = [item["article_title"] for item in queue_items]
         assert "Queue Test Article" in titles
+        item = next(item for item in queue_items if item["article_title"] == "Queue Test Article")
+        assert item["article_content"] == "Content"
+        assert item["original_url"].startswith("https://")
+        assert item["published_at"] is not None
 
     def test_approve_item(self, db, client):
         src = _make_source(db, name="ApproveSrc")

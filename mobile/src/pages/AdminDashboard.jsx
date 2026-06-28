@@ -530,7 +530,7 @@ export default function AdminDashboard() {
                         <div>
                           <div className="flex flex-wrap gap-2 items-center">
                             <span className="rounded bg-indigo-50 px-2 py-0.5 text-xs font-bold text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300">
-                              Score: {item.article.qualityScore || "8.5"}
+                              Score: {item.article.qualityScore != null ? item.article.qualityScore.toFixed(1) : "Not scored"}
                             </span>
                             <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-bold text-slate-700 dark:bg-ink-800 dark:text-ink-300">
                               Source: {item.article.sourceName}
@@ -543,14 +543,14 @@ export default function AdminDashboard() {
                             {item.article.title}
                           </h3>
                         </div>
-                        <span className="text-xs text-ink-400">
-                          {new Date(item.article.publishedAt).toLocaleTimeString()}
-                        </span>
+                        {item.article.publishedAt && <span className="shrink-0 text-xs text-ink-400">
+                          {new Date(item.article.publishedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                        </span>}
                       </div>
 
-                      <p className="text-sm text-ink-600 dark:text-ink-300 leading-relaxed border-l-2 border-slate-300 pl-3 dark:border-ink-700">
+                      {item.article.summary && <p className="text-sm text-ink-600 dark:text-ink-300 leading-relaxed border-l-2 border-slate-300 pl-3 dark:border-ink-700">
                         {item.article.summary}
-                      </p>
+                      </p>}
 
                       {item.article.content && (
                         <details className="text-xs text-ink-500 cursor-pointer">
@@ -562,16 +562,16 @@ export default function AdminDashboard() {
                       )}
 
                       <div className="flex flex-wrap justify-between items-center gap-4 pt-2 border-t border-patrika-line dark:border-ink-800">
-                        <a 
+                        {item.article.originalUrl ? <a
                           href={item.article.originalUrl} 
                           target="_blank" 
                           rel="noreferrer" 
                           className="text-xs text-patrika-blue hover:underline"
                         >
                           View Original Article &rarr;
-                        </a>
+                        </a> : <span className="text-xs text-ink-400">No source link available</span>}
 
-                        <div className="flex gap-2">
+                        <div className="grid w-full grid-cols-1 gap-2 min-[390px]:grid-cols-3 sm:flex sm:w-auto">
                           <button
                             onClick={() => handleRejectQueue(item.queueId)}
                             className="flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50/50 px-4 py-2 text-xs font-bold text-red-700 hover:bg-red-50 dark:border-red-950/20 dark:bg-red-950/10 dark:text-red-400"

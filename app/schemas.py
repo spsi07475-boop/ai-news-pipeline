@@ -113,6 +113,10 @@ class ReviewQueueItem(BaseModel):
 
     article_title: str
     article_category: Optional[str] = None
+    article_summary: Optional[str] = None
+    article_content: Optional[str] = None
+    original_url: Optional[str] = None
+    published_at: Optional[datetime] = None
     quality_score: float
     source_name: str
     is_breaking: bool

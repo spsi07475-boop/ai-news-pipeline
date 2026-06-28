@@ -240,7 +240,20 @@ export async function getReviewQueue() {
     total: data.total || 0,
     items: (data.items || []).map((item) => ({
       queueId: item.id,
-      article: adapt(item.article || item),
+      article: item.article
+        ? { ...adapt(item.article), qualityScore: item.quality_score ?? item.article.quality_score ?? null }
+        : {
+            id: String(item.article_id || item.id),
+            title: item.article_title || "Title unavailable",
+            summary: item.article_summary || "",
+            content: item.article_content || "",
+            category: item.article_category || "General",
+            sourceName: item.source_name || "Unknown source",
+            originalUrl: item.original_url || "",
+            publishedAt: item.published_at || item.created_at || null,
+            qualityScore: item.quality_score ?? null,
+            isBreaking: Boolean(item.is_breaking),
+          },
       status: item.status,
     })),
   };
