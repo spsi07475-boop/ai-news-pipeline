@@ -100,6 +100,24 @@ export default function Settings({ theme, onToggleTheme }) {
             </div>
           </div>
         </section>
+
+        <section className="editorial-panel p-5">
+          <div className="flex gap-4">
+            <ShieldCheck className="mt-1 h-5 w-5 text-patrika-marigold" aria-hidden="true" />
+            <div>
+              <h2 className="text-lg font-bold text-patrika-ink dark:text-white">Admin Access</h2>
+              <p className="mt-1 text-sm leading-6 text-patrika-muted dark:text-white/70">
+                Sign in to the administrative portal to manage users, news sources, and pending articles.
+              </p>
+              <Link
+                to="/admin"
+                className="mt-3 inline-flex items-center justify-center rounded-lg bg-patrika-navy px-4 py-2 text-sm font-bold text-white hover:bg-patrika-marigold transition dark:bg-white dark:text-patrika-navy dark:hover:bg-patrika-marigold dark:hover:text-white"
+              >
+                Go to Admin Portal
+              </Link>
+            </div>
+          </div>
+        </section>
       </div>
 
       <Link

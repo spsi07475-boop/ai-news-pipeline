@@ -42,7 +42,7 @@ export default function App() {
           <Route path="/" element={<Splash />} />
           <Route path="/home" element={<Home />} />
           <Route path="/feed" element={<Feed />} />
-          <Route path="/admin" element={isAdmin ? <Suspense fallback={<div className="p-8 text-center">Loading admin tools...</div>}><AdminPortal /></Suspense> : <Navigate to="/home" replace />} />
+          <Route path="/admin" element={<Suspense fallback={<div className="p-8 text-center">Loading admin tools...</div>}><AdminPortal /></Suspense>} />
           <Route path="/categories" element={<Categories />} />
           <Route path="/search" element={<Search />} />
           <Route path="/bookmarks" element={<Bookmarks />} />
