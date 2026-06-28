@@ -132,7 +132,11 @@ export async function getLiveStatus() {
 }
 
 export async function getHomepage() {
-  const data = await apiFetch(`/api/v1/news/homepage?language=${getReaderLanguage()}`);
+  const language = getReaderLanguage();
+  let data = await apiFetch(`/api/v1/news/homepage?language=${language}`);
+  if (!(data.breaking || []).length && !(data.latest || []).length) {
+    data = await apiFetch("/api/v1/news/homepage");
+  }
   return {
     breaking: (data.breaking || []).map(adapt),
     latest:   (data.latest   || []).map(adapt),
@@ -140,7 +144,11 @@ export async function getHomepage() {
 }
 
 export async function getLatestNews() {
-  const data = await apiFetch(`/api/v1/news/?page=1&page_size=40&language=${getReaderLanguage()}`);
+  const language = getReaderLanguage();
+  let data = await apiFetch(`/api/v1/news/?page=1&page_size=40&language=${language}`);
+  if (!(data.items || []).length) {
+    data = await apiFetch("/api/v1/news/?page=1&page_size=40");
+  }
   return (data.items || []).map(adapt);
 }
 
@@ -149,21 +157,31 @@ export async function getNewsByCategory(category) {
     return getLatestNews();
   }
   if (category === "breaking") {
-    const data = await apiFetch(`/api/v1/news/breaking?page=1&page_size=40&language=${getReaderLanguage()}`);
+    const language = getReaderLanguage();
+    let data = await apiFetch(`/api/v1/news/breaking?page=1&page_size=40&language=${language}`);
+    if (!(data.items || []).length) {
+      data = await apiFetch("/api/v1/news/breaking?page=1&page_size=40");
+    }
     return (data.items || []).map(adapt);
   }
-  const data = await apiFetch(
-    `/api/v1/news/category/${encodeURIComponent(category)}?page=1&page_size=40&language=${getReaderLanguage()}`
+  const language = getReaderLanguage();
+  const categoryPath = `/api/v1/news/category/${encodeURIComponent(category)}?page=1&page_size=40`;
+  let data = await apiFetch(
+    `${categoryPath}&language=${language}`
   );
+  if (!(data.items || []).length) data = await apiFetch(categoryPath);
   return (data.items || []).map(adapt);
 }
 
 export async function searchNews(query) {
   const q = query.trim();
   if (q.length < 2) return [];
-  const data = await apiFetch(
-    `/api/v1/news/search?q=${encodeURIComponent(q)}&page=1&page_size=40&language=${getReaderLanguage()}`
+  const language = getReaderLanguage();
+  const searchPath = `/api/v1/news/search?q=${encodeURIComponent(q)}&page=1&page_size=40`;
+  let data = await apiFetch(
+    `${searchPath}&language=${language}`
   );
+  if (!(data.items || []).length) data = await apiFetch(searchPath);
   return (data.items || []).map(adapt);
 }
 
