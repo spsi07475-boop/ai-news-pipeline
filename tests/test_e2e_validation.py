@@ -661,6 +661,22 @@ class TestNewsEndpoints:
         assert body["original_published_at"] == source_time.isoformat().replace("+00:00", "Z")
         assert body["uploaded_at"] == pipeline_time.isoformat().replace("+00:00", "Z")
 
+    def test_recent_app_publication_is_visible_when_source_date_is_old(self, client, db):
+        src = _make_source(db, name="Delayed RSS", domain="delayed-rss.test")
+        article = _make_published_article(
+            db,
+            src,
+            title="Recently approved older-source story",
+            slug_suffix="recent-app-publication",
+            original_published_at=datetime.now(timezone.utc) - timedelta(days=10),
+            uploaded_at=datetime.now(timezone.utc),
+        )
+        db.commit()
+
+        response = client.get(f"/api/v1/news/article/{article.slug}")
+
+        assert response.status_code == 200
+
     def test_image_url_field_present(self, client, db):
         r = client.get("/api/v1/news/")
         items = {a["title"]: a for a in r.json()["items"]}

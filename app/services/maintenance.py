@@ -40,7 +40,11 @@ def live_news_cutoff(now: datetime | None = None) -> datetime:
 
 
 def article_news_datetime(data: dict[str, Any]) -> datetime | None:
-    value = data.get("original_published_at") or data.get("published_at") or data.get("created_at")
+    # The live window follows when the article was published into this app.
+    # original_published_at remains the reader-facing source timestamp, but RSS
+    # feeds sometimes expose an older/incorrect source date that must not hide a
+    # newly approved story from the live feed.
+    value = data.get("published_at") or data.get("created_at") or data.get("original_published_at")
     if isinstance(value, datetime):
         return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
     if isinstance(value, str):

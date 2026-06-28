@@ -21,6 +21,10 @@ export default function Categories() {
     () => CATEGORIES.find((category) => category.value === selected)?.label || "Selected",
     [selected]
   );
+  const pageTitle = selected === "top" ? "Top Stories" : `${categoryLabel} news`;
+  const emptyTitle = selected === "top"
+    ? "No top stories yet"
+    : `No ${categoryLabel.toLowerCase()} stories yet`;
 
   const loadCategory = useCallback(
     async ({ refresh = false } = {}) => {
@@ -56,7 +60,7 @@ export default function Categories() {
         <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <p className="eyebrow">Tailor your feed</p>
-            <h1 className="section-title mt-2">{categoryLabel} news</h1>
+            <h1 className="section-title mt-2">{pageTitle}</h1>
           </div>
           <button
             type="button"
@@ -76,7 +80,7 @@ export default function Categories() {
         <ErrorState message={error} onRetry={() => loadCategory()} />
       ) : null}
       {!loading && !error && articles.length === 0 ? (
-        <EmptyState title={`No ${categoryLabel.toLowerCase()} stories yet`} />
+        <EmptyState title={emptyTitle} />
       ) : null}
       {!loading && articles.length > 0 ? (
         <div className="grid gap-4 lg:grid-cols-2">
