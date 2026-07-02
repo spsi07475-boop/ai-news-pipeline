@@ -452,10 +452,11 @@ def get_article_by_slug(
 def get_live_status(db: firestore.Client = Depends(get_db)) -> dict:
     """
     Returns the latest published article's timestamp and current breaking-news count.
-    The user app polls this every 30 seconds instead of fetching all articles.
-    Cheap: only reads the two most-recently-updated documents.
+    The user app polls this periodically instead of fetching all articles.
+    The shared public cache prevents every connected reader from repeating the
+    same Firestore queries.
     """
-    try:
+    def build() -> dict:
         # Latest article timestamp - sorted by updated_at and filtered in memory to prevent missing index errors
         latest_docs = query_to_list_with_timeout(
             db.collection("news_articles")
@@ -493,6 +494,10 @@ def get_live_status(db: firestore.Client = Depends(get_db)) -> dict:
             "breaking_count": breaking_count,
             "total_articles": total_count,
         }
-    except (GoogleAPICallError, QueryTimeoutError, TimeoutError) as exc:
-        _log_firestore_unavailable("live_status", exc)
-        return {"latest_updated_at": None, "breaking_count": 0, "total_articles": 0}
+
+    return _with_public_cache(
+        "news:live-status",
+        "live_status",
+        build,
+        lambda: {"latest_updated_at": None, "breaking_count": 0, "total_articles": 0},
+    )
