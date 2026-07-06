@@ -30,7 +30,7 @@ services:
       - key: NEWS_TIMEZONE
         value: Asia/Kolkata
       - key: CORS_ORIGINS
-        value: "http://localhost,https://localhost,capacitor://localhost"
+        value: "http://localhost,https://localhost,capacitor://localhost,http://localhost:4293,http://localhost:4294,http://127.0.0.1:4293,http://127.0.0.1:4294"
       - key: ADMIN_AUTH_REQUIRED
         value: true
       - key: ADMIN_USERNAME

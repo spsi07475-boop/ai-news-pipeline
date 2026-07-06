@@ -22,6 +22,10 @@ DEFAULT_APP_CORS_ORIGINS = (
     "http://127.0.0.1:4174",
     "http://localhost:5173",
     "http://127.0.0.1:5173",
+    "http://localhost:4293",
+    "http://localhost:4294",
+    "http://127.0.0.1:4293",
+    "http://127.0.0.1:4294",
 )
 
 
