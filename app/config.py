@@ -50,6 +50,7 @@ class Settings(BaseSettings):
     firebase_private_key: str = ""
     firebase_client_email: str = ""
     firestore_health_timeout_seconds: float = 3.0
+    firestore_health_cache_seconds: int = 300
 
     # ── Google Drive ───────────────────────────────────────────────
     google_drive_folder_id: str = ""
@@ -65,8 +66,9 @@ class Settings(BaseSettings):
     collection_interval_minutes: int = 15
     max_articles_per_source: int = 20
     semantic_dedup_threshold: float = 0.35
-    public_news_cache_ttl_seconds: int = 300
-    public_news_stale_cache_seconds: int = 86400
+    public_news_cache_ttl_seconds: int = 900
+    public_news_stale_cache_seconds: int = 604800
+    public_news_cache_path: str = "/tmp/ai_news_public_cache.json"
     public_news_window_days: int = 3
     public_news_query_limit: int = 120
     news_timezone: str = "Asia/Kolkata"

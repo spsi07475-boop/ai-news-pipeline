@@ -5,6 +5,7 @@ Public-facing news endpoints (the website-facing API) using Firestore.
 """
 
 import logging
+from time import time
 from collections.abc import Callable
 from concurrent.futures import TimeoutError as QueryTimeoutError
 
@@ -22,6 +23,7 @@ from app.config import settings
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/news", tags=["News (Public)"])
+_sources_cache: tuple[float, dict[str, NewsSource]] | None = None
 
 
 def _empty_page(page: int, page_size: int) -> PaginatedNews:
@@ -50,10 +52,17 @@ def _with_public_cache(key: str, endpoint: str, build: Callable[[], object], fal
 
 
 def _get_sources_map(db: firestore.Client) -> dict[str, NewsSource]:
+    global _sources_cache
+    if _sources_cache:
+        cached_at, sources = _sources_cache
+        if time() - cached_at <= max(settings.public_news_cache_ttl_seconds, 0):
+            return sources
+
     sources = {}
     docs = query_to_list_with_timeout(db.collection("news_sources"))
     for doc in docs:
         sources[doc.id] = model_from_doc(NewsSource, doc)
+    _sources_cache = (time(), sources)
     return sources
 
 

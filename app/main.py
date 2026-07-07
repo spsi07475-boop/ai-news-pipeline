@@ -7,6 +7,7 @@ FastAPI application entry point for the News Automation Pipeline.
 import logging
 import logging.config
 import sys
+from time import time
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator
 
@@ -116,9 +117,17 @@ app.include_router(admin_auth.users_router, prefix="/api/v1")
 app.include_router(admin.router, prefix="/api/v1/admin")
 app.include_router(notification.router, prefix="/api/v1/notifications")
 
+_health_cache: tuple[float, HealthResponse] | None = None
+
 
 @app.get("/health", response_model=HealthResponse, tags=["Health"])
 def health_check() -> HealthResponse:
+    global _health_cache
+    if _health_cache:
+        cached_at, cached = _health_cache
+        if time() - cached_at <= max(settings.firestore_health_cache_seconds, 0):
+            return cached
+
     db_ok = False
     warning = None
     try:
@@ -134,12 +143,14 @@ def health_check() -> HealthResponse:
     status_str = "ok" if db_ok else "degraded"
     runtime = get_database_runtime_status()
 
-    return HealthResponse(
+    response = HealthResponse(
         status=status_str,
         db_ok=db_ok,
         db_mode=runtime["mode"],
         warning=warning or runtime["last_error"],
     )
+    _health_cache = (time(), response)
+    return response
 
 
 @app.get("/live", tags=["Health"])

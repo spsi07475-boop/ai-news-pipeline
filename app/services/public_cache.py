@@ -1,32 +1,72 @@
-"""
-Hybrid persistent cache for public news API responses using Firestore and in-memory fallback.
+"""Memory + local-file cache for public news API responses.
 
-This reduces Firestore reads for repeated user traffic on Render, surviving container restarts.
+Public app traffic should not spend Firestore reads just to check whether a
+cached response exists. Render's filesystem is ephemeral, but a local JSON cache
+still survives within the running container and avoids quota burn from repeated
+feed refreshes, live-status polling, and browser previews.
 """
 
 from __future__ import annotations
 
-import hashlib
+import json
 import logging
+from pathlib import Path
 from copy import deepcopy
 from time import time
 from typing import Any
 
 from app.config import settings
+from fastapi.encoders import jsonable_encoder
 
 logger = logging.getLogger(__name__)
 
 # In-memory cache fallback: maps key -> (cached_at_epoch, value)
 _cache: dict[str, tuple[float, Any]] = {}
+_disk_loaded = False
 
 
-def _safe_doc_id(key: str) -> str:
-    """Hash the cache key to get an alphanumeric Firestore document ID."""
-    return hashlib.md5(key.encode("utf-8")).hexdigest()
+def _cache_path() -> Path:
+    return Path(settings.public_news_cache_path)
+
+
+def _load_disk_cache_once() -> None:
+    global _disk_loaded
+    if _disk_loaded:
+        return
+    _disk_loaded = True
+
+    try:
+        path = _cache_path()
+        if not path.exists():
+            return
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return
+        for key, entry in data.items():
+            if not isinstance(entry, dict):
+                continue
+            cached_at = float(entry.get("cached_at", 0.0))
+            _cache[str(key)] = (cached_at, entry.get("value"))
+    except Exception as exc:
+        logger.debug("Failed to load public cache file: %s", exc)
+
+
+def _persist_disk_cache() -> None:
+    try:
+        path = _cache_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            key: {"cached_at": cached_at, "value": jsonable_encoder(value)}
+            for key, (cached_at, value) in _cache.items()
+        }
+        path.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+    except Exception as exc:
+        logger.debug("Failed to persist public cache file: %s", exc)
 
 
 def get_public_cache(key: str, *, allow_stale: bool = False) -> Any | None:
-    # 1. Check in-memory cache first
+    _load_disk_cache_once()
+
     entry = _cache.get(key)
     max_age = (
         settings.public_news_stale_cache_seconds
@@ -39,72 +79,21 @@ def get_public_cache(key: str, *, allow_stale: bool = False) -> Any | None:
         age = time() - cached_at
         if age <= max(max_age, 0):
             return deepcopy(value)
-        if not allow_stale:
-            _cache.pop(key, None)
-
-    # 2. Check Firestore cache
-    try:
-        from app.database import get_firestore_client
-        db = get_firestore_client()
-        # Look up cached document using the safe document ID
-        doc_ref = db.collection("public_cache").document(_safe_doc_id(key))
-        doc = doc_ref.get()
-        if doc.exists:
-            data = doc.to_dict()
-            if data:
-                cached_at = data.get("cached_at", 0.0)
-                value = data.get("value")
-                age = time() - cached_at
-                if age <= max(max_age, 0):
-                    # Save back to memory cache for fast subsequent lookups
-                    _cache[key] = (cached_at, value)
-                    return deepcopy(value)
-                
-                # Cache expired, clean up Firestore document
-                if not allow_stale:
-                    try:
-                        doc_ref.delete()
-                    except Exception:
-                        pass
-    except Exception as e:
-        logger.debug("Failed to retrieve public cache from Firestore: %s", e)
 
     return None
 
 
 def set_public_cache(key: str, value: Any) -> Any:
     cached_at = time()
-    # 1. Save in-memory
-    _cache[key] = (cached_at, deepcopy(value))
-
-    # 2. Save in Firestore
-    try:
-        from app.database import get_firestore_client
-        db = get_firestore_client()
-        doc_ref = db.collection("public_cache").document(_safe_doc_id(key))
-        doc_ref.set({
-            "cached_at": cached_at,
-            "value": value
-        })
-    except Exception as e:
-        logger.debug("Failed to persist public cache to Firestore: %s", e)
+    _cache[key] = (cached_at, jsonable_encoder(deepcopy(value)))
+    _persist_disk_cache()
 
     return value
 
 
 def clear_public_news_cache() -> None:
-    # 1. Clear in-memory cache
     _cache.clear()
-
-    # 2. Delete cache documents in Firestore
     try:
-        from app.database import get_firestore_client
-        db = get_firestore_client()
-        docs = db.collection("public_cache").stream()
-        for doc in docs:
-            try:
-                doc.reference.delete()
-            except Exception:
-                pass
-    except Exception as e:
-        logger.debug("Failed to clear Firestore public cache collection: %s", e)
+        _cache_path().unlink(missing_ok=True)
+    except Exception as exc:
+        logger.debug("Failed to clear public cache file: %s", exc)
