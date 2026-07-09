@@ -37,6 +37,7 @@ from app.services.summarizer import process_ai_enrichment
 from app.services.seo import build_seo_metadata, detect_breaking
 from app.services.translator import detect_language
 from app.services.monitoring import log_execution_time
+from app.services.public_cache import clear_public_news_cache
 
 
 logger = logging.getLogger(__name__)
@@ -305,4 +306,6 @@ def run_pipeline(db: firestore.Client, triggered_by: str = "scheduler") -> Pipel
             run.status,
             run.execution_time_ms,
         )
+        if stats.get("auto_published", 0) > 0:
+            clear_public_news_cache()
         return run

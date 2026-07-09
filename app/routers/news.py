@@ -5,7 +5,9 @@ Public-facing news endpoints (the website-facing API) using Firestore.
 """
 
 import logging
+from datetime import datetime
 from time import time
+from zoneinfo import ZoneInfo
 from collections.abc import Callable
 from concurrent.futures import TimeoutError as QueryTimeoutError
 
@@ -34,16 +36,22 @@ def _log_firestore_unavailable(endpoint: str, exc: Exception) -> None:
     logger.warning("Firestore unavailable for %s: %s", endpoint, exc)
 
 
+def _daily_public_cache_key(key: str) -> str:
+    local_date = datetime.now(ZoneInfo(settings.news_timezone)).date().isoformat()
+    return f"{local_date}:{key}"
+
+
 def _with_public_cache(key: str, endpoint: str, build: Callable[[], object], fallback: Callable[[], object]) -> object:
-    cached = get_public_cache(key)
+    scoped_key = _daily_public_cache_key(key)
+    cached = get_public_cache(scoped_key)
     if cached is not None:
         return cached
 
     try:
-        return set_public_cache(key, build())
+        return set_public_cache(scoped_key, build())
     except (GoogleAPICallError, QueryTimeoutError, TimeoutError) as exc:
         _log_firestore_unavailable(endpoint, exc)
-        stale = get_public_cache(key, allow_stale=True)
+        stale = get_public_cache(scoped_key, allow_stale=True)
         if stale is not None:
             if isinstance(stale, dict):
                 stale["warning"] = "Showing cached news because the database is temporarily unavailable."
@@ -75,8 +83,8 @@ def _uploaded_at(article: NewsArticle):
 
 
 def _sort_key(article: NewsArticle, preferred_language: str | None = None):
-    display_time = _source_published_at(article)
-    timestamp = display_time.timestamp() if display_time else 0
+    latest_time = _uploaded_at(article) or _source_published_at(article)
+    timestamp = latest_time.timestamp() if latest_time else 0
     lang_priority = 0
     if preferred_language and _language(article) != preferred_language:
         lang_priority = 1
