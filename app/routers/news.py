@@ -52,6 +52,8 @@ def _with_public_cache(key: str, endpoint: str, build: Callable[[], object], fal
     except (GoogleAPICallError, QueryTimeoutError, TimeoutError) as exc:
         _log_firestore_unavailable(endpoint, exc)
         stale = get_public_cache(scoped_key, allow_stale=True)
+        if stale is None:
+            stale = get_public_cache(key, allow_stale=True)
         if stale is not None:
             if isinstance(stale, dict):
                 stale["warning"] = "Showing cached news because the database is temporarily unavailable."
