@@ -5,7 +5,9 @@ Public-facing news endpoints (the website-facing API) using Firestore.
 """
 
 import logging
-from datetime import datetime
+import hashlib
+import re
+from datetime import datetime, timezone
 from time import time
 from zoneinfo import ZoneInfo
 from collections.abc import Callable
@@ -20,6 +22,9 @@ from app.schemas import NewsArticleDetail, NewsArticleSummary, PaginatedNews
 from app.services.firestore_utils import model_from_doc
 from app.services.public_cache import get_public_cache, set_public_cache
 from app.services.maintenance import article_news_datetime, live_news_cutoff
+from app.services.collector import DEFAULT_FEEDS, _fetch_feed
+from app.services.categorizer import categorize_article
+from app.services.seo import detect_breaking
 from app.config import settings
 
 logger = logging.getLogger(__name__)
@@ -30,6 +35,10 @@ _sources_cache: tuple[float, dict[str, NewsSource]] | None = None
 
 def _empty_page(page: int, page_size: int) -> PaginatedNews:
     return PaginatedNews(total=0, page=page, page_size=page_size, items=[])
+
+
+_live_feed_cache: tuple[float, list[NewsArticle], dict[str, NewsSource]] | None = None
+_LIVE_FEED_CACHE_SECONDS = 600
 
 
 def _log_firestore_unavailable(endpoint: str, exc: Exception) -> None:
@@ -154,6 +163,134 @@ def _to_summary(article: NewsArticle, source: NewsSource | None, preferred_langu
     )
 
 
+def _plain_text(value: str | None) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", value or "")).strip()
+
+
+def _live_feed_articles() -> tuple[list[NewsArticle], dict[str, NewsSource]]:
+    global _live_feed_cache
+    if _live_feed_cache and time() - _live_feed_cache[0] <= _LIVE_FEED_CACHE_SECONDS:
+        return _live_feed_cache[1], _live_feed_cache[2]
+
+    articles: list[NewsArticle] = []
+    sources: dict[str, NewsSource] = {}
+    now = datetime.now(timezone.utc)
+
+    for source_data in DEFAULT_FEEDS:
+        source = NewsSource(
+            id=source_data["domain"],
+            name=source_data["name"],
+            domain=source_data["domain"],
+            feed_url=source_data["feed_url"],
+        )
+        sources[source.id] = source
+        fetched, error = _fetch_feed(source)
+        if error:
+            logger.warning("Public live feed fallback failed for %s: %s", source.name, error)
+            continue
+
+        for raw in fetched:
+            title = raw.get("raw_title") or "Untitled"
+            content = raw.get("raw_content") or ""
+            summary = _plain_text(content)[:300]
+            article_id = hashlib.sha1(str(raw.get("original_url") or title).encode("utf-8")).hexdigest()
+            published_at = raw.get("published_at") or now
+            categorised = categorize_article({
+                "raw_title": title,
+                "title_en": title,
+                "summary": summary,
+                "raw_content": content,
+            })
+            articles.append(NewsArticle(
+                id=article_id,
+                source_id=source.id,
+                url_hash=article_id,
+                original_url=raw.get("original_url") or source.feed_url,
+                raw_title=title,
+                raw_content=content,
+                original_language="en",
+                title_en=title,
+                content_en=content,
+                summary=summary,
+                category=categorised.get("category") or "General",
+                tags=categorised.get("tags") or [],
+                image_url=raw.get("image_url"),
+                author=raw.get("author"),
+                is_breaking=detect_breaking(title, content),
+                status=ArticleStatus.PUBLISHED.value,
+                slug=article_id,
+                original_published_at=published_at,
+                created_at=published_at,
+                updated_at=now,
+                published_at=published_at,
+            ))
+
+    articles.sort(key=lambda a: _sort_key(a, None))
+    _live_feed_cache = (time(), articles, sources)
+    return articles, sources
+
+
+def _fallback_published_page(page: int, page_size: int, language: str | None) -> PaginatedNews:
+    articles, sources = _live_feed_articles()
+    visible = [item for item in articles if _matches_language(item, language)]
+    start = (page - 1) * page_size
+    end = start + page_size
+    return PaginatedNews(
+        total=len(visible),
+        page=page,
+        page_size=page_size,
+        items=[_to_summary(a, sources.get(a.source_id), language) for a in visible[start:end]],
+    )
+
+
+def _fallback_homepage(language: str | None) -> dict:
+    articles, sources = _live_feed_articles()
+    visible = [item for item in articles if _matches_language(item, language)]
+    breaking = [item for item in visible if item.is_breaking][:20]
+    latest = [item for item in visible if not item.is_breaking][:40]
+    return {
+        "breaking": [_to_summary(a, sources.get(a.source_id), language) for a in breaking],
+        "latest": [_to_summary(a, sources.get(a.source_id), language) for a in latest],
+        "warning": "Showing live news feeds because the database is temporarily unavailable.",
+    }
+
+
+def _fallback_breaking_page(page: int, page_size: int, language: str | None) -> PaginatedNews:
+    articles, sources = _live_feed_articles()
+    visible = [item for item in articles if item.is_breaking and _matches_language(item, language)]
+    start = (page - 1) * page_size
+    end = start + page_size
+    return PaginatedNews(
+        total=len(visible),
+        page=page,
+        page_size=page_size,
+        items=[_to_summary(a, sources.get(a.source_id), language) for a in visible[start:end]],
+    )
+
+
+def _fallback_category_page(
+    target_category: str,
+    page: int,
+    page_size: int,
+    language: str | None,
+) -> PaginatedNews:
+    articles, sources = _live_feed_articles()
+    target = target_category.lower()
+    visible = [
+        item
+        for item in articles
+        if (item.category or "General").lower() == target and _matches_language(item, language)
+    ]
+    start = (page - 1) * page_size
+    end = start + page_size
+    return PaginatedNews(
+        total=len(visible),
+        page=page,
+        page_size=page_size,
+        items=[_to_summary(a, sources.get(a.source_id), language) for a in visible[start:end]],
+    )
+
+
 @router.get(
     "/",
     response_model=PaginatedNews,
@@ -190,7 +327,7 @@ def list_published(
         f"news:list:{page}:{page_size}:{language or 'all'}",
         "list_published",
         build,
-        lambda: _empty_page(page, page_size),
+        lambda: _fallback_published_page(page, page_size, language),
     )
 
 
@@ -227,12 +364,17 @@ def get_homepage(
             "latest": [_to_summary(a, sources.get(a.source_id), language) for a in latest],
         }
 
-    return _with_public_cache(
+    result = _with_public_cache(
         f"news:homepage:{language or 'all'}",
         "get_homepage",
         build,
-        lambda: {"breaking": [], "latest": [], "warning": "News database is temporarily unavailable."},
+        lambda: _fallback_homepage(language),
     )
+    if len(result.get("latest") or []) < 20:
+        fallback = _fallback_homepage(language)
+        if len(fallback.get("latest") or []) > len(result.get("latest") or []):
+            return fallback
+    return result
 
 
 @router.get(
@@ -271,7 +413,7 @@ def list_breaking(
         f"news:breaking:{page}:{page_size}:{language or 'all'}",
         "list_breaking",
         build,
-        lambda: _empty_page(page, page_size),
+        lambda: _fallback_breaking_page(page, page_size, language),
     )
 
 
@@ -307,8 +449,9 @@ def list_category(
         "breaking": "Breaking News",
     }
     
+    target_category = cat_mapping.get(cat_param) or category.title()
+
     def build() -> PaginatedNews:
-        target_category = cat_mapping.get(cat_param) or category.title()
         query = db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).where(filter=firestore.FieldFilter("category", "==", target_category)).order_by("published_at", direction=firestore.Query.DESCENDING).limit(settings.public_news_query_limit)
         
         docs = query_to_list_with_timeout(query)
@@ -333,7 +476,7 @@ def list_category(
         f"news:category:{cat_param}:{page}:{page_size}:{language or 'all'}",
         "list_category",
         build,
-        lambda: _empty_page(page, page_size),
+        lambda: _fallback_category_page(target_category, page, page_size, language),
     )
 
 
@@ -388,7 +531,7 @@ def search_news(
         f"news:search:{q.lower()}:{page}:{page_size}:{language or 'all'}",
         "search_news",
         build,
-        lambda: _empty_page(page, page_size),
+        lambda: _fallback_published_page(page, page_size, language),
     )
 
 
@@ -518,5 +661,9 @@ def get_live_status(db: firestore.Client = Depends(get_db)) -> dict:
         "news:live-status",
         "live_status",
         build,
-        lambda: {"latest_updated_at": None, "breaking_count": 0, "total_articles": 0},
+        lambda: {
+            "latest_updated_at": datetime.now(timezone.utc).isoformat(),
+            "breaking_count": _fallback_breaking_page(1, 100, None).total,
+            "total_articles": _fallback_published_page(1, 100, None).total,
+        },
     )
