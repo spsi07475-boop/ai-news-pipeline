@@ -6,6 +6,7 @@
  */
 
 import { getReaderLanguage } from "../constants";
+import { sanitizeArticleText } from "../lib/sanitizeArticleText";
 
 const BASE = (import.meta.env.VITE_NEWS_API_BASE_URL || "").replace(/\/$/, "");
 const ADMIN_SESSION_KEY = "samaya_admin_session";
@@ -61,10 +62,10 @@ function adapt(a) {
   return {
     id:          String(a.id || a.slug || Math.random()),
     slug:        a.slug        || null,
-    title:       a.title       || a.title_en || a.raw_title || "Untitled",
-    summary:     a.summary     || "",
-    content:     a.content     || a.content_en || a.raw_content || "",
-    imageUrl:    a.image_url   || "",
+    title:       sanitizeArticleText(a.title || a.title_en || a.raw_title || "Untitled"),
+    summary:     sanitizeArticleText(a.summary || "", { maxLength: 900 }),
+    content:     sanitizeArticleText(a.content || a.content_en || a.raw_content || ""),
+    imageUrl:    typeof a.image_url === "string" ? a.image_url.trim() : "",
     sourceName:  a.source_name || "Unknown source",
     sourceDomain: a.source_domain || "",
     sourceUrl:   a.source_url || "",
@@ -323,6 +324,7 @@ export const deleteUser = (id) => apiFetch(`/api/v1/admin/users/${encodeURICompo
 // ── Notification Token Registration ──────────────────────────────────────
 
 export async function registerDeviceToken(token) {
+  if (!token || typeof token !== "string") return null;
   return apiFetch("/api/v1/notifications/register", {
     method: "POST",
     body: JSON.stringify({ token }),

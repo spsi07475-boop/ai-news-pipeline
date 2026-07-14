@@ -24,6 +24,7 @@ from app.services.public_cache import get_public_cache, set_public_cache
 from app.services.maintenance import article_news_datetime, live_news_cutoff
 from app.services.collector import DEFAULT_FEEDS, _fetch_feed
 from app.services.categorizer import categorize_article
+from app.services.cleaner import clean_text
 from app.services.seo import detect_breaking
 from app.config import settings
 
@@ -128,9 +129,9 @@ def _visible_articles(docs, language: str | None) -> list[NewsArticle]:
 
 def _display_summary(article: NewsArticle, preferred_language: str | None = None) -> str | None:
     if preferred_language == "kn" and _language(article) == "kn":
-        text = (article.raw_content or "").strip()
+        text = clean_text(article.raw_content or "", max_chars=1000).strip()
         return f"{text[:240].rstrip()}…" if len(text) > 240 else text
-    return article.summary
+    return clean_text(article.summary or "", max_chars=1000)
 
 
 def _to_summary(article: NewsArticle, source: NewsSource | None, preferred_language: str | None = None) -> NewsArticleSummary:
@@ -139,7 +140,7 @@ def _to_summary(article: NewsArticle, source: NewsSource | None, preferred_langu
     uploaded_at = _uploaded_at(article)
 
     show_kn = (preferred_language == "kn" and _language(article) == "kn")
-    title = (article.raw_title if show_kn else (article.title_en or article.raw_title)) or "Untitled"
+    title = clean_text((article.raw_title if show_kn else (article.title_en or article.raw_title)) or "Untitled", max_chars=500)
     summary = _display_summary(article, preferred_language) or ""
 
     return NewsArticleSummary(
@@ -164,7 +165,7 @@ def _to_summary(article: NewsArticle, source: NewsSource | None, preferred_langu
 
 
 def _plain_text(value: str | None) -> str:
-    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", value or "")).strip()
+    return clean_text(value or "", max_chars=8000)
 
 
 def _live_feed_articles() -> tuple[list[NewsArticle], dict[str, NewsSource]]:
@@ -190,7 +191,7 @@ def _live_feed_articles() -> tuple[list[NewsArticle], dict[str, NewsSource]]:
             continue
 
         for raw in fetched:
-            title = raw.get("raw_title") or "Untitled"
+            title = clean_text(raw.get("raw_title") or "Untitled", max_chars=500)
             content = raw.get("raw_content") or ""
             summary = _plain_text(content)[:300]
             article_id = hashlib.sha1(str(raw.get("original_url") or title).encode("utf-8")).hexdigest()
@@ -575,8 +576,8 @@ def get_article_by_slug(
         uploaded_at = _uploaded_at(article)
 
         show_kn = (language == "kn" and _language(article) == "kn")
-        title = (article.raw_title if show_kn else (article.title_en or article.raw_title)) or "Untitled"
-        content = (article.raw_content if show_kn else (article.content_en or article.raw_content)) or ""
+        title = clean_text((article.raw_title if show_kn else (article.title_en or article.raw_title)) or "Untitled", max_chars=500)
+        content = clean_text((article.raw_content if show_kn else (article.content_en or article.raw_content)) or "", max_chars=50_000)
         summary = _display_summary(article, language) or ""
 
         return NewsArticleDetail(

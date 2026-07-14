@@ -26,7 +26,12 @@ export default function NewsCard({ article, featured = false }) {
               src={article.imageUrl}
               alt={imageAlt}
               loading="lazy"
-              className="h-full w-full object-cover transition duration-300 group-hover:scale-[1.02]"
+              onError={(event) => {
+                event.currentTarget.onerror = null;
+                event.currentTarget.src = "/icons/logo.png";
+                event.currentTarget.alt = APP_NAME;
+              }}
+              className="h-full w-full object-contain p-1 transition duration-300 group-hover:scale-[1.02]"
             />
           ) : (
             <div className="flex h-full items-center justify-center bg-patrika-navy px-8 text-center font-editorial text-4xl font-bold text-white">

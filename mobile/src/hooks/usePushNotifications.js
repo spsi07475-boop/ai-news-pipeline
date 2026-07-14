@@ -5,6 +5,7 @@ import { useNavigate } from "react-router-dom";
 import { registerDeviceToken } from "../services/newsApi";
 
 const CHANNEL_ID = "breaking-news";
+const PUSH_ENABLED = import.meta.env.VITE_ENABLE_PUSH_NOTIFICATIONS === "true";
 
 function normalizeNotification(notification) {
   return {
@@ -33,14 +34,43 @@ export function usePushNotifications() {
       });
       return undefined;
     }
-    if (!Capacitor.isNativePlatform()) return undefined;
+    if (!PUSH_ENABLED || !Capacitor.isNativePlatform()) return undefined;
 
     let active = true;
     const handles = [];
 
-    async function setup() {
+    async function addListener(eventName, callback) {
       try {
-        await PushNotifications.createChannel({
+        const handle = await PushNotifications.addListener(eventName, callback);
+        handles.push(handle);
+      } catch (error) {
+        if (import.meta.env.DEV) console.warn(`Push listener '${eventName}' was not attached.`, error);
+      }
+    }
+
+    async function setup() {
+      if (!PushNotifications?.checkPermissions || !PushNotifications?.requestPermissions) return;
+
+      await addListener("registration", async ({ value }) => {
+        if (!value) return;
+        try {
+          await registerDeviceToken(value);
+        } catch (error) {
+          if (import.meta.env.DEV) console.warn("Notification registration could not be completed.", error);
+        }
+      });
+      await addListener("registrationError", (error) => {
+        if (import.meta.env.DEV) console.warn("Push notification registration failed.", error);
+      });
+      await addListener("pushNotificationReceived", (item) => {
+        if (active) setNotification(normalizeNotification(item));
+      });
+      await addListener("pushNotificationActionPerformed", ({ notification: item }) => {
+        openNotification(normalizeNotification(item));
+      });
+
+      try {
+        await PushNotifications.createChannel?.({
           id: CHANNEL_ID,
           name: "Breaking News",
           description: "Important breaking stories from Samaya Patrika",
@@ -51,37 +81,32 @@ export function usePushNotifications() {
           lightColor: "#B22B1D",
         });
 
-        handles.push(await PushNotifications.addListener("registration", async ({ value }) => {
-          try {
-            await registerDeviceToken(value);
-          } catch (error) {
-            console.warn("Notification registration could not be completed.", error);
-          }
-        }));
-        handles.push(await PushNotifications.addListener("registrationError", (error) => {
-          console.warn("Push notification registration failed.", error);
-        }));
-        handles.push(await PushNotifications.addListener("pushNotificationReceived", (item) => {
-          if (active) setNotification(normalizeNotification(item));
-        }));
-        handles.push(await PushNotifications.addListener("pushNotificationActionPerformed", ({ notification: item }) => {
-          openNotification(normalizeNotification(item));
-        }));
-
         const permission = await PushNotifications.checkPermissions();
         const result = permission.receive === "prompt"
           ? await PushNotifications.requestPermissions()
           : permission;
-        if (result.receive === "granted") await PushNotifications.register();
+        if (result.receive === "granted" && PushNotifications.register) {
+          try {
+            await PushNotifications.register();
+          } catch (error) {
+            if (import.meta.env.DEV) console.warn("Push registration is unavailable.", error);
+          }
+        }
       } catch (error) {
-        console.warn("Push notifications are unavailable on this device.", error);
+        if (import.meta.env.DEV) console.warn("Push notifications are unavailable on this device.", error);
       }
     }
 
     setup();
     return () => {
       active = false;
-      handles.forEach((handle) => handle.remove());
+      handles.forEach((handle) => {
+        try {
+          handle?.remove?.();
+        } catch {
+          /* listener cleanup is best-effort */
+        }
+      });
     };
   }, [openNotification]);
 

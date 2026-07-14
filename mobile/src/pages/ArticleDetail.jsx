@@ -94,7 +94,12 @@ export default function ArticleDetail() {
             <img
               src={article.imageUrl}
               alt={`${article.title} image`}
-              className="h-72 w-full object-cover sm:h-96"
+              onError={(event) => {
+                event.currentTarget.onerror = null;
+                event.currentTarget.src = "/icons/logo.png";
+                event.currentTarget.alt = APP_NAME;
+              }}
+              className="h-72 w-full bg-patrika-muted-surface object-contain p-1 dark:bg-white/10 sm:h-96"
             />
           ) : (
             <div className="grid h-72 place-items-center bg-patrika-navy px-8 text-center font-editorial text-5xl font-bold text-white">

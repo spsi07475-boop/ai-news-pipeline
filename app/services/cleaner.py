@@ -112,7 +112,8 @@ def normalise_text(text: str, max_chars: int = 8000) -> str:
 
 def clean_text(raw: str, max_chars: int = 8000) -> str:
     """Strip HTML then normalise text."""
-    return normalise_text(strip_html(raw), max_chars=max_chars)
+    decoded = html.unescape(html.unescape(raw or ""))
+    return normalise_text(strip_html(decoded), max_chars=max_chars)
 
 
 def clean_article(raw_dict: dict, max_chars: int = 8000) -> dict:
