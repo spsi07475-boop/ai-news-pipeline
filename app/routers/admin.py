@@ -11,7 +11,7 @@ import json
 import uuid
 import re
 import hashlib
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
 from typing import Optional, List
 from pydantic import BaseModel, Field
@@ -635,6 +635,48 @@ def patch_article_category(
 # ── Auto-backup trigger ────────────────────────────────────────────────────────
 # Called after article operations when the collection is growing large.
 _BACKUP_THRESHOLD = 500  # trigger a GitHub backup when published articles exceed this
+_ADMIN_BACKUP_CACHE_TTL_SECONDS = 900
+_admin_backup_cache: tuple[datetime, dict] | None = None
+
+
+def _paginate_admin_fallback_articles(
+    articles: list[dict],
+    page: int,
+    page_size: int,
+    warning: str,
+) -> dict | None:
+    if not articles:
+        return None
+
+    def sort_key(article: dict) -> str:
+        return str(
+            article.get("created_at")
+            or article.get("published_at")
+            or article.get("original_published_at")
+            or article.get("updated_at")
+            or ""
+        )
+
+    merged = []
+    seen = set()
+    for article in sorted(articles, key=sort_key, reverse=True):
+        if not isinstance(article, dict):
+            continue
+        article_id = str(article.get("id") or article.get("slug") or article.get("title") or "")
+        if not article_id or article_id in seen:
+            continue
+        seen.add(article_id)
+        merged.append(article)
+
+    start = (page - 1) * page_size
+    end = start + page_size
+    return {
+        "total": len(merged),
+        "page": page,
+        "page_size": page_size,
+        "items": merged[start:end],
+        "warning": warning,
+    }
 
 
 def _cached_public_articles_for_admin(page: int, page_size: int) -> dict | None:
@@ -649,26 +691,82 @@ def _cached_public_articles_for_admin(page: int, page_size: int) -> dict | None:
         cached = get_public_cache(key, allow_stale=True)
         if not isinstance(cached, dict):
             continue
-        merged = []
-        seen = set()
-        for article in [*(cached.get("breaking") or []), *(cached.get("latest") or [])]:
-            if not isinstance(article, dict):
-                continue
-            article_id = str(article.get("id") or article.get("slug") or article.get("title") or "")
-            if not article_id or article_id in seen:
-                continue
-            seen.add(article_id)
-            merged.append(article)
-        if merged:
-            start = (page - 1) * page_size
-            end = start + page_size
-            return {
-                "total": len(merged),
-                "page": page,
-                "page_size": page_size,
-                "items": merged[start:end],
-                "warning": "Showing cached published articles because Firestore is temporarily unavailable.",
-            }
+        fallback = _paginate_admin_fallback_articles(
+            [*(cached.get("breaking") or []), *(cached.get("latest") or [])],
+            page,
+            page_size,
+            "Showing cached published articles because Firestore is temporarily unavailable.",
+        )
+        if fallback:
+            return fallback
+    return None
+
+
+def _github_backup_articles_for_admin(page: int, page_size: int) -> dict | None:
+    """Return articles from the latest GitHub backup when Firestore cannot be read."""
+    global _admin_backup_cache
+    now = datetime.now(timezone.utc)
+    if (
+        _admin_backup_cache
+        and now - _admin_backup_cache[0] < timedelta(seconds=_ADMIN_BACKUP_CACHE_TTL_SECONDS)
+    ):
+        cached = _admin_backup_cache[1]
+        return _paginate_admin_fallback_articles(
+            cached.get("articles", []),
+            page,
+            page_size,
+            cached.get("warning", "Showing articles from the latest backup."),
+        )
+
+    if not settings.github_backup_repo or not settings.github_backup_token:
+        return None
+
+    headers = {
+        "Authorization": f"Bearer {settings.github_backup_token}",
+        "Accept": "application/vnd.github+json",
+    }
+    try:
+        list_url = (
+            f"https://api.github.com/repos/{settings.github_backup_repo}/contents/backups"
+            f"?ref={settings.github_backup_branch or 'main'}"
+        )
+        with httpx.Client(timeout=20.0, headers=headers) as client:
+            listing = client.get(list_url)
+            listing.raise_for_status()
+            files = [
+                item
+                for item in listing.json()
+                if item.get("type") == "file"
+                and item.get("name", "").startswith("firestore_backup_")
+                and item.get("name", "").endswith(".json")
+            ]
+            files.sort(key=lambda item: item.get("name", ""), reverse=True)
+            for item in files[:3]:
+                file_url = item.get("url")
+                if not file_url:
+                    continue
+                response = client.get(file_url)
+                response.raise_for_status()
+                encoded = response.json().get("content", "")
+                payload = json.loads(base64.b64decode(encoded).decode("utf-8"))
+                articles = payload.get("news_articles") or []
+                fallback = _paginate_admin_fallback_articles(
+                    articles,
+                    page,
+                    page_size,
+                    "Showing articles from the latest backup because Firestore is temporarily unavailable.",
+                )
+                if fallback:
+                    _admin_backup_cache = (
+                        now,
+                        {
+                            "articles": articles,
+                            "warning": fallback["warning"],
+                        },
+                    )
+                    return fallback
+    except Exception as exc:
+        logger.warning("GitHub backup admin article fallback failed: %s", exc)
     return None
 
 
@@ -740,5 +838,9 @@ def list_admin_articles(
         if cached:
             logger.warning("Falling back to cached public articles for admin list: %s", e)
             return cached
+        backup = _github_backup_articles_for_admin(page, page_size)
+        if backup:
+            logger.warning("Falling back to latest GitHub backup for admin list: %s", e)
+            return backup
         logger.error(f"Error listing admin articles: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Failed to list articles: {str(e)}")
