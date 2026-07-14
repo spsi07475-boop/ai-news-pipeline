@@ -323,12 +323,16 @@ def list_published(
             items=[_to_summary(a, sources.get(a.source_id), language) for a in items],
         )
 
-    return _with_public_cache(
+    result = _with_public_cache(
         f"news:list:{page}:{page_size}:{language or 'all'}",
         "list_published",
         build,
         lambda: _fallback_published_page(page, page_size, language),
     )
+    fallback = _fallback_published_page(page, page_size, language)
+    if fallback.total > result.total:
+        return fallback
+    return result
 
 
 @router.get(
@@ -370,10 +374,9 @@ def get_homepage(
         build,
         lambda: _fallback_homepage(language),
     )
-    if len(result.get("latest") or []) < 20:
-        fallback = _fallback_homepage(language)
-        if len(fallback.get("latest") or []) > len(result.get("latest") or []):
-            return fallback
+    fallback = _fallback_homepage(language)
+    if len(fallback.get("latest") or []) > len(result.get("latest") or []):
+        return fallback
     return result
 
 
@@ -409,12 +412,16 @@ def list_breaking(
             items=[_to_summary(a, sources.get(a.source_id), language) for a in items],
         )
 
-    return _with_public_cache(
+    result = _with_public_cache(
         f"news:breaking:{page}:{page_size}:{language or 'all'}",
         "list_breaking",
         build,
         lambda: _fallback_breaking_page(page, page_size, language),
     )
+    fallback = _fallback_breaking_page(page, page_size, language)
+    if fallback.total > result.total:
+        return fallback
+    return result
 
 
 @router.get(
@@ -472,12 +479,16 @@ def list_category(
             items=[_to_summary(a, sources.get(a.source_id), language) for a in items],
         )
 
-    return _with_public_cache(
+    result = _with_public_cache(
         f"news:category:{cat_param}:{page}:{page_size}:{language or 'all'}",
         "list_category",
         build,
         lambda: _fallback_category_page(target_category, page, page_size, language),
     )
+    fallback = _fallback_category_page(target_category, page, page_size, language)
+    if fallback.total > result.total:
+        return fallback
+    return result
 
 
 @router.get(
