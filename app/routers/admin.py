@@ -12,6 +12,7 @@ import uuid
 import re
 import hashlib
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 from typing import Optional, List
 from pydantic import BaseModel, Field
 
@@ -34,7 +35,7 @@ from app.services.maintenance import archive_old_published_articles, get_databas
 from app.services.scheduler import get_scheduler_status
 from app.security import require_admin_api_key
 from app.services.firestore_utils import model_from_doc
-from app.services.public_cache import clear_public_news_cache
+from app.services.public_cache import clear_public_news_cache, get_public_cache
 
 logger = logging.getLogger(__name__)
 
@@ -636,6 +637,41 @@ def patch_article_category(
 _BACKUP_THRESHOLD = 500  # trigger a GitHub backup when published articles exceed this
 
 
+def _cached_public_articles_for_admin(page: int, page_size: int) -> dict | None:
+    """Return cached public articles when Firestore is unavailable for admin listing."""
+    local_date = datetime.now(ZoneInfo(settings.news_timezone)).date().isoformat()
+    cache_keys = [
+        f"{local_date}:news:homepage:en",
+        f"{local_date}:news:homepage:all",
+        f"{local_date}:news:homepage:kn",
+    ]
+    for key in cache_keys:
+        cached = get_public_cache(key, allow_stale=True)
+        if not isinstance(cached, dict):
+            continue
+        merged = []
+        seen = set()
+        for article in [*(cached.get("breaking") or []), *(cached.get("latest") or [])]:
+            if not isinstance(article, dict):
+                continue
+            article_id = str(article.get("id") or article.get("slug") or article.get("title") or "")
+            if not article_id or article_id in seen:
+                continue
+            seen.add(article_id)
+            merged.append(article)
+        if merged:
+            start = (page - 1) * page_size
+            end = start + page_size
+            return {
+                "total": len(merged),
+                "page": page,
+                "page_size": page_size,
+                "items": merged[start:end],
+                "warning": "Showing cached published articles because Firestore is temporarily unavailable.",
+            }
+    return None
+
+
 def _maybe_trigger_backup(db: firestore.Client) -> None:
     """Fire-and-forget backup when article count crosses the threshold."""
     try:
@@ -700,5 +736,9 @@ def list_admin_articles(
 
         return {"total": total, "page": page, "page_size": page_size, "items": articles}
     except Exception as e:
+        cached = _cached_public_articles_for_admin(page, page_size)
+        if cached:
+            logger.warning("Falling back to cached public articles for admin list: %s", e)
+            return cached
         logger.error(f"Error listing admin articles: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Failed to list articles: {str(e)}")
