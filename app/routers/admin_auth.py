@@ -1,10 +1,12 @@
 import hashlib
+import logging
 import re
 import secrets
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from google.cloud import firestore
+from google.api_core.exceptions import GoogleAPICallError, RetryError
 from pydantic import BaseModel, Field, field_validator
 
 from app.config import settings
@@ -13,6 +15,7 @@ from app.security import create_admin_session_token, require_admin_api_key
 
 
 router = APIRouter(prefix="/admin/auth", tags=["Admin Auth"])
+logger = logging.getLogger(__name__)
 users_router = APIRouter(
     prefix="/admin/users",
     tags=["Admin Users"],
@@ -89,7 +92,15 @@ class UserPayload(BaseModel):
 
 
 def _credential(db: firestore.Client) -> dict | None:
-    doc = db.collection("admin_credentials").document(_ADMIN_CREDENTIAL_DOC).get()
+    try:
+        doc = (
+            db.collection("admin_credentials")
+            .document(_ADMIN_CREDENTIAL_DOC)
+            .get(timeout=max(settings.firestore_health_timeout_seconds, 1.0))
+        )
+    except (GoogleAPICallError, RetryError, TimeoutError) as exc:
+        logger.warning("Admin credential lookup failed; using configured credentials: %s", exc.__class__.__name__)
+        return None
     return (doc.to_dict() or {}) if doc.exists else None
 
 
@@ -104,7 +115,7 @@ def _authenticate(db: firestore.Client, username: str, password: str) -> None:
         valid_name = secrets.compare_digest(username, settings.admin_username)
         valid_password = secrets.compare_digest(password, settings.admin_password)
     if not (valid_name and valid_password):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid admin name or password.")
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password")
 
 
 @router.post("/login", response_model=AdminLoginResponse)

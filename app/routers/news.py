@@ -130,8 +130,8 @@ def _to_summary(article: NewsArticle, source: NewsSource | None, preferred_langu
     uploaded_at = _uploaded_at(article)
 
     show_kn = (preferred_language == "kn" and _language(article) == "kn")
-    title = article.raw_title if show_kn else (article.title_en or article.raw_title)
-    summary = _display_summary(article, preferred_language)
+    title = (article.raw_title if show_kn else (article.title_en or article.raw_title)) or "Untitled"
+    summary = _display_summary(article, preferred_language) or ""
 
     return NewsArticleSummary(
         id=article.id,
@@ -139,15 +139,15 @@ def _to_summary(article: NewsArticle, source: NewsSource | None, preferred_langu
         title=title,
         summary=summary,
         category=article.category,
-        tags=article.tags,
+        tags=article.tags or [],
         image_url=article.image_url,
         author=article.author,
         is_breaking=article.is_breaking,
         language="kn" if show_kn else "en",
         source_name=source.name if source else "Unknown",
         source_domain=source.domain if source else "unknown",
-        source_url=article.original_url,
-        original_url=article.original_url,
+        source_url=article.original_url or "",
+        original_url=article.original_url or "",
         original_published_at=original_published_at,
         published_at=source_published_at,
         uploaded_at=uploaded_at,
@@ -421,9 +421,9 @@ def get_article_by_slug(
         uploaded_at = _uploaded_at(article)
 
         show_kn = (language == "kn" and _language(article) == "kn")
-        title = article.raw_title if show_kn else (article.title_en or article.raw_title)
-        content = article.raw_content if show_kn else (article.content_en or article.raw_content)
-        summary = _display_summary(article, language)
+        title = (article.raw_title if show_kn else (article.title_en or article.raw_title)) or "Untitled"
+        content = (article.raw_content if show_kn else (article.content_en or article.raw_content)) or ""
+        summary = _display_summary(article, language) or ""
 
         return NewsArticleDetail(
             id=article.id,
@@ -432,15 +432,15 @@ def get_article_by_slug(
             content=content,
             summary=summary,
             category=article.category,
-            tags=article.tags,
+            tags=article.tags or [],
             image_url=article.image_url,
             author=article.author,
             is_breaking=article.is_breaking,
             language="kn" if show_kn else "en",
             source_name=source.name if source else "Unknown",
             source_domain=source.domain if source else "unknown",
-            source_url=article.original_url,
-            original_url=article.original_url,
+            source_url=article.original_url or "",
+            original_url=article.original_url or "",
             original_published_at=original_published_at,
             published_at=source_published_at,
             uploaded_at=uploaded_at,
