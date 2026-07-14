@@ -36,6 +36,7 @@ from app.services.scheduler import get_scheduler_status
 from app.security import require_admin_api_key
 from app.services.firestore_utils import model_from_doc
 from app.services.public_cache import clear_public_news_cache, get_public_cache
+from app.services.collector import DEFAULT_FEEDS, _fetch_feed
 
 logger = logging.getLogger(__name__)
 
@@ -770,6 +771,50 @@ def _github_backup_articles_for_admin(page: int, page_size: int) -> dict | None:
     return None
 
 
+def _live_feed_articles_for_admin(page: int, page_size: int) -> dict | None:
+    """Fetch real RSS articles directly when Firestore and backups are unavailable."""
+    articles = []
+    now = datetime.now(timezone.utc)
+    for source_data in DEFAULT_FEEDS:
+        source = NewsSource(
+            id=source_data["domain"],
+            name=source_data["name"],
+            domain=source_data["domain"],
+            feed_url=source_data["feed_url"],
+        )
+        fetched, error = _fetch_feed(source)
+        if error:
+            logger.warning("Live admin feed fallback failed for %s: %s", source.name, error)
+            continue
+        for raw in fetched:
+            title = raw.get("raw_title") or "Untitled"
+            content = raw.get("raw_content") or ""
+            article_id = hashlib.sha1(str(raw.get("original_url") or title).encode("utf-8")).hexdigest()
+            published_at = raw.get("published_at") or now
+            articles.append({
+                **raw,
+                "id": article_id,
+                "title": title,
+                "summary": re.sub(r"<[^>]+>", " ", content).strip()[:300],
+                "content": content,
+                "source_name": source.name,
+                "source_domain": source.domain,
+                "source_url": raw.get("original_url") or source.feed_url,
+                "status": ArticleStatus.PUBLISHED.value,
+                "category": "General",
+                "slug": article_id,
+                "created_at": published_at,
+                "updated_at": now,
+            })
+
+    return _paginate_admin_fallback_articles(
+        articles,
+        page,
+        page_size,
+        "Showing live RSS articles because Firestore is temporarily unavailable.",
+    )
+
+
 def _maybe_trigger_backup(db: firestore.Client) -> None:
     """Fire-and-forget backup when article count crosses the threshold."""
     try:
@@ -842,5 +887,9 @@ def list_admin_articles(
         if backup:
             logger.warning("Falling back to latest GitHub backup for admin list: %s", e)
             return backup
+        live = _live_feed_articles_for_admin(page, page_size)
+        if live:
+            logger.warning("Falling back to live RSS articles for admin list: %s", e)
+            return live
         logger.error(f"Error listing admin articles: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Failed to list articles: {str(e)}")
