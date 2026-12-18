@@ -19,6 +19,8 @@ services:
         value: app.log
       - key: FIRESTORE_HEALTH_CACHE_SECONDS
         value: 300
+      - key: FIRESTORE_HEALTH_TIMEOUT_SECONDS
+        value: 15
       - key: ENABLE_SCHEDULER
         value: true
       - key: COLLECTION_INTERVAL_MINUTES
