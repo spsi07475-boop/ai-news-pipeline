@@ -40,6 +40,8 @@ def _empty_page(page: int, page_size: int) -> PaginatedNews:
 
 _live_feed_cache: tuple[float, list[NewsArticle], dict[str, NewsSource]] | None = None
 _LIVE_FEED_CACHE_SECONDS = 600
+_firestore_cooldown_until: float = 0.0
+_FIRESTORE_COOLDOWN_SECONDS = 60
 
 
 def _log_firestore_unavailable(endpoint: str, exc: Exception) -> None:
@@ -52,14 +54,24 @@ def _daily_public_cache_key(key: str) -> str:
 
 
 def _with_public_cache(key: str, endpoint: str, build: Callable[[], object], fallback: Callable[[], object]) -> object:
+    global _firestore_cooldown_until
     scoped_key = _daily_public_cache_key(key)
     cached = get_public_cache(scoped_key)
     if cached is not None:
         return cached
 
+    if time() < _firestore_cooldown_until:
+        stale = get_public_cache(scoped_key, allow_stale=True) or get_public_cache(key, allow_stale=True)
+        if stale is not None:
+            if isinstance(stale, dict):
+                stale["warning"] = "Showing cached news because the database is temporarily unavailable."
+            return stale
+        return fallback()
+
     try:
         return set_public_cache(scoped_key, build())
     except (GoogleAPICallError, QueryTimeoutError, TimeoutError) as exc:
+        _firestore_cooldown_until = time() + _FIRESTORE_COOLDOWN_SECONDS
         _log_firestore_unavailable(endpoint, exc)
         stale = get_public_cache(scoped_key, allow_stale=True)
         if stale is None:
