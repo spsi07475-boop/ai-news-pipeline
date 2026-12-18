@@ -27,6 +27,8 @@ services:
         value: 60
       - key: MAX_ARTICLES_PER_SOURCE
         value: 20
+      - key: MAX_ARTICLES_PER_RUN
+        value: 30
       - key: PUBLIC_NEWS_WINDOW_DAYS
         value: 3
       - key: PUBLIC_NEWS_QUERY_LIMIT

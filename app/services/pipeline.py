@@ -13,6 +13,8 @@ import httpx
 
 from google.cloud import firestore
 
+from app.config import settings
+
 from app.models import (
     ArticleStatus,
     NewsArticle,
@@ -238,6 +240,50 @@ def _process_article(
         logger.error("Pipeline failed for URL %s: %s", url, exc, exc_info=True)
 
 
+def _published_timestamp(raw_dict: dict) -> float:
+    published_at = raw_dict.get("published_at")
+    if isinstance(published_at, datetime):
+        if published_at.tzinfo is None:
+            published_at = published_at.replace(tzinfo=timezone.utc)
+        return published_at.timestamp()
+    return 0.0
+
+
+def _prioritize_and_limit_articles(
+    raw_articles: list[dict],
+    seen_set: set[str],
+    stats: dict,
+) -> list[dict]:
+    """Filter already-seen items, sort breaking news first, and apply the per-run cap."""
+    unseen: list[dict] = []
+    batch_seen: set[str] = set()
+
+    for raw_dict in raw_articles:
+        url = raw_dict.get("original_url", "")
+        dedup_key = article_dedup_key(raw_dict)
+        u_hash = url_hash(url)
+        if dedup_key in seen_set or u_hash in seen_set or dedup_key in batch_seen or u_hash in batch_seen:
+            stats["skipped_dedup"] = stats.get("skipped_dedup", 0) + 1
+            continue
+        batch_seen.add(dedup_key)
+        batch_seen.add(u_hash)
+        unseen.append(raw_dict)
+
+    unseen.sort(
+        key=lambda item: (
+            1 if detect_breaking(item.get("raw_title") or "", item.get("raw_content") or "") else 0,
+            _published_timestamp(item),
+        ),
+        reverse=True,
+    )
+
+    limit = getattr(settings, "max_articles_per_run", 30)
+    if limit and limit > 0 and len(unseen) > limit:
+        stats["skipped_limit"] = len(unseen) - limit
+        return unseen[:limit]
+    return unseen
+
+
 @log_execution_time
 def run_pipeline(db: firestore.Client, triggered_by: str = "scheduler") -> PipelineRun:
     with _run_lock:
@@ -270,20 +316,22 @@ def run_pipeline(db: firestore.Client, triggered_by: str = "scheduler") -> Pipel
 
             # Batch check duplicate articles to optimize Firestore read units
             seen_set = batch_check_seen_articles(db, raw_articles)
+            selected_articles = _prioritize_and_limit_articles(raw_articles, seen_set, stats)
 
             # Pre-fetch recent published articles once to optimize semantic checks
             recent_published = []
-            try:
-                query = (
-                    db.collection("news_articles")
-                    .where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value))
-                    .limit(100)
-                )
-                recent_published = [doc.to_dict() for doc in query.stream()]
-            except Exception as e:
-                logger.error("Failed to pre-fetch published articles for semantic check: %s", e)
+            if selected_articles:
+                try:
+                    query = (
+                        db.collection("news_articles")
+                        .where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value))
+                        .limit(100)
+                    )
+                    recent_published = [doc.to_dict() for doc in query.stream()]
+                except Exception as e:
+                    logger.error("Failed to pre-fetch published articles for semantic check: %s", e)
 
-            for raw_dict in raw_articles:
+            for raw_dict in selected_articles:
                 _process_article(db, raw_dict, stats, seen_set, recent_published)
 
             run.status = RunStatus.PARTIAL.value if stats["failed"] > 0 else RunStatus.SUCCESS.value

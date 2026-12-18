@@ -65,6 +65,7 @@ class Settings(BaseSettings):
     enable_scheduler: bool = True
     collection_interval_minutes: int = 15
     max_articles_per_source: int = 20
+    max_articles_per_run: int = 30
     semantic_dedup_threshold: float = 0.35
     public_news_cache_ttl_seconds: int = 900
     public_news_stale_cache_seconds: int = 604800

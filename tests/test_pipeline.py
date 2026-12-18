@@ -429,3 +429,59 @@ class TestProductionMaintenance:
             record_source_failure(db, source, "RSS timeout")
 
         assert "SOURCE DEGRADED" in caplog.text
+
+
+def test_prioritize_and_limit_articles_breaking_first(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from app.config import settings
+    from app.services.dedup import url_hash
+    from app.services.pipeline import _prioritize_and_limit_articles
+
+    now = datetime.now(timezone.utc)
+    monkeypatch.setattr(settings, "max_articles_per_run", 3)
+
+    raw_articles = [
+        {
+            "original_url": "https://example.com/seen",
+            "raw_title": "BREAKING: Already seen story",
+            "raw_content": "Urgent alert",
+            "published_at": now,
+        },
+        {
+            "original_url": "https://example.com/normal-new",
+            "raw_title": "City opens new park",
+            "raw_content": "Regular local update",
+            "published_at": now,
+        },
+        {
+            "original_url": "https://example.com/normal-old",
+            "raw_title": "Yesterday market report",
+            "raw_content": "Stocks closed steady",
+            "published_at": now - timedelta(hours=3),
+        },
+        {
+            "original_url": "https://example.com/breaking-1",
+            "raw_title": "BREAKING: Major storm alert",
+            "raw_content": "Urgent weather warning",
+            "published_at": now - timedelta(hours=1),
+        },
+        {
+            "original_url": "https://example.com/breaking-2",
+            "raw_title": "Earthquake tremors felt in region",
+            "raw_content": "Breaking alert issued",
+            "published_at": now - timedelta(hours=2),
+        },
+    ]
+
+    seen_set = {url_hash("https://example.com/seen")}
+    stats = {"skipped_dedup": 0}
+
+    selected = _prioritize_and_limit_articles(raw_articles, seen_set, stats)
+
+    assert stats["skipped_dedup"] == 1
+    assert stats["skipped_limit"] == 1
+    assert [item["original_url"] for item in selected] == [
+        "https://example.com/breaking-1",
+        "https://example.com/breaking-2",
+        "https://example.com/normal-new",
+    ]
