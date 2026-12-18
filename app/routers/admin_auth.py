@@ -119,26 +119,27 @@ def _stored_credential_with_timeout() -> dict | None:
 
 
 def _authenticate(username: str, password: str, db: firestore.Client | None = None) -> None:
-    env_name_ok = secrets.compare_digest(username, settings.admin_username)
-    env_password_ok = secrets.compare_digest(password, settings.admin_password)
-    if env_name_ok and env_password_ok:
-        return
-
     credential = _credential(db) if db is not None else _stored_credential_with_timeout()
-    if credential:
+    if credential and credential.get("password_salt") and credential.get("password_hash"):
         valid_name = secrets.compare_digest(username, str(credential.get("username", "")))
         valid_password = _password_matches(
             password, str(credential.get("password_salt", "")), str(credential.get("password_hash", ""))
         )
         if valid_name and valid_password:
             return
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password")
+
+    env_name_ok = secrets.compare_digest(username, settings.admin_username)
+    env_password_ok = secrets.compare_digest(password, settings.admin_password)
+    if env_name_ok and env_password_ok:
+        return
 
     raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password")
 
 
 @router.post("/login", response_model=AdminLoginResponse)
-def login_admin(body: AdminLoginRequest) -> AdminLoginResponse:
-    _authenticate(body.username.strip(), body.password)
+def login_admin(body: AdminLoginRequest, db: firestore.Client = Depends(get_db)) -> AdminLoginResponse:
+    _authenticate(body.username.strip(), body.password, db=db)
     token, expires_at = create_admin_session_token(body.username.strip())
     return AdminLoginResponse(access_token=token, expires_at=expires_at)
 

@@ -42,9 +42,9 @@ services:
       - key: ADMIN_AUTH_REQUIRED
         value: true
       - key: ADMIN_USERNAME
-        value: demo
+        sync: false
       - key: ADMIN_PASSWORD
-        value: demo123
+        sync: false
       - key: ADMIN_SESSION_SECRET
         generateValue: true
       - key: TRANSLATION_PROVIDER

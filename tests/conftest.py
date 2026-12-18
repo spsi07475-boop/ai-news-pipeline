@@ -61,7 +61,7 @@ class MockDocumentReference:
         self._collection_data = collection_data
         self.collection_name = collection_name
 
-    def get(self):
+    def get(self, *args, **kwargs):
         data = self._collection_data.get(self.id, {})
         return MockDocument(self.id, data, self._collection_data, self.collection_name)
 
