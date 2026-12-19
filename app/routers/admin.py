@@ -52,7 +52,12 @@ def get_dashboard_metrics(db: firestore.Client = Depends(get_db)):
     runs_with_time = []
 
     try:
-        docs = list(db.collection("pipeline_runs").stream())
+        docs = list(
+            db.collection("pipeline_runs")
+            .order_by("started_at", direction=firestore.Query.DESCENDING)
+            .limit(200)
+            .stream()
+        )
         total_runs = len(docs)
         for doc in docs:
             run = model_from_doc(PipelineRun, doc)
@@ -815,26 +820,43 @@ def _live_feed_articles_for_admin(page: int, page_size: int) -> dict | None:
     )
 
 
+_BACKUP_CHECK_INTERVAL_SECONDS = 1800
+_last_backup_check_at: datetime | None = None
+
+
 def _maybe_trigger_backup(db: firestore.Client) -> None:
-    """Fire-and-forget backup when article count crosses the threshold."""
-    try:
-        count_docs = list(
-            db.collection("news_articles")
-              .where(filter=firestore.FieldFilter("status", "==", "published"))
-              .limit(_BACKUP_THRESHOLD + 1)
-              .stream()
-        )
-        if len(count_docs) > _BACKUP_THRESHOLD:
-            from app.services.backup import backup_firestore_to_github
-            import threading
-            logger.info(
-                "Article count (%d) exceeded threshold (%d). Triggering auto-backup to GitHub.",
-                len(count_docs),
-                _BACKUP_THRESHOLD,
+    """Throttled fire-and-forget backup check so GET /admin/articles stays fast."""
+    global _last_backup_check_at
+    now = datetime.now(timezone.utc)
+    if (
+        _last_backup_check_at is not None
+        and (now - _last_backup_check_at).total_seconds() < _BACKUP_CHECK_INTERVAL_SECONDS
+    ):
+        return
+    _last_backup_check_at = now
+
+    import threading
+
+    def _run_check() -> None:
+        try:
+            count_docs = list(
+                db.collection("news_articles")
+                  .where(filter=firestore.FieldFilter("status", "==", "published"))
+                  .limit(_BACKUP_THRESHOLD + 1)
+                  .stream()
             )
-            threading.Thread(target=backup_firestore_to_github, daemon=True).start()
-    except Exception as exc:
-        logger.warning("Auto-backup check failed (non-critical): %s", exc)
+            if len(count_docs) > _BACKUP_THRESHOLD:
+                from app.services.backup import backup_firestore_to_github
+                logger.info(
+                    "Article count (%d) exceeded threshold (%d). Triggering auto-backup to GitHub.",
+                    len(count_docs),
+                    _BACKUP_THRESHOLD,
+                )
+                backup_firestore_to_github()
+        except Exception as exc:
+            logger.warning("Auto-backup check failed (non-critical): %s", exc)
+
+    threading.Thread(target=_run_check, name="auto-backup-check", daemon=True).start()
 
 
 @router.get("/articles")

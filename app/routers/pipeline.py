@@ -5,6 +5,7 @@ Admin endpoints for pipeline runs, review queue, and stats using Firestore.
 """
 
 import logging
+from time import time
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from google.cloud import firestore
@@ -36,14 +37,22 @@ router = APIRouter(
 )
 
 
+_sources_cache: tuple[float, dict] | None = None
+_SOURCES_CACHE_SECONDS = 300
+
+
 def _get_sources_map(db: firestore.Client) -> dict:
-    """Local helper: fetch sources from Firestore (admin only)."""
+    """Local helper: fetch sources from Firestore with short TTL cache (admin only)."""
+    global _sources_cache
+    if _sources_cache and time() - _sources_cache[0] <= _SOURCES_CACHE_SECONDS:
+        return _sources_cache[1]
     try:
         sources = {}
         docs = db.collection("news_sources").stream()
         from app.models import NewsSource
         for doc in docs:
             sources[doc.id] = model_from_doc(NewsSource, doc)
+        _sources_cache = (time(), sources)
         return sources
     except Exception:
         return {}
@@ -59,24 +68,47 @@ def get_review_queue(
     page_size: int = Query(default=20, ge=1, le=100),
     db: firestore.Client = Depends(get_db),
 ) -> PaginatedQueue:
-    
-    docs = list(db.collection("review_queue").where(filter=firestore.FieldFilter("status", "==", ReviewStatus.PENDING.value)).order_by("created_at", direction=firestore.Query.DESCENDING).stream())
-    total = len(docs)
-    
+    base_query = (
+        db.collection("review_queue")
+        .where(filter=firestore.FieldFilter("status", "==", ReviewStatus.PENDING.value))
+    )
+    docs = list(
+        base_query
+        .order_by("created_at", direction=firestore.Query.DESCENDING)
+        .limit(page * page_size)
+        .stream()
+    )
+    try:
+        total = base_query.count().get()[0][0].value
+    except Exception:
+        total = len(docs)
+
     start = (page - 1) * page_size
     end = start + page_size
     items = [model_from_doc(ReviewQueue, doc) for doc in docs[start:end]]
-    
+
     sources = _get_sources_map(db)
+
+    # Batch-fetch articles in one RPC when Firestore supports get_all to avoid N+1 reads.
+    articles_by_id: dict[str, NewsArticle] = {}
+    unique_ids = list(dict.fromkeys(item.article_id for item in items if item.article_id))
+    if unique_ids and hasattr(db, "get_all"):
+        refs = [db.collection("news_articles").document(aid) for aid in unique_ids]
+        for article_doc in db.get_all(refs):
+            if getattr(article_doc, "exists", False):
+                articles_by_id[article_doc.id] = model_from_doc(NewsArticle, article_doc)
+    else:
+        for aid in unique_ids:
+            article_doc = db.collection("news_articles").document(aid).get()
+            if getattr(article_doc, "exists", False):
+                articles_by_id[aid] = model_from_doc(NewsArticle, article_doc)
 
     formatted_items = []
     for item in items:
-        # Fetch article
-        article_doc = db.collection("news_articles").document(item.article_id).get()
-        if article_doc.exists:  # type: ignore[union-attr]
-            article = model_from_doc(NewsArticle, article_doc)
+        article = articles_by_id.get(item.article_id)
+        if article is not None:
             source = sources.get(article.source_id)
-            
+
             formatted_items.append(
                 ReviewQueueItem(
                     id=item.id,

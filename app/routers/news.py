@@ -11,9 +11,9 @@ from datetime import datetime, timezone
 from time import time
 from zoneinfo import ZoneInfo
 from collections.abc import Callable
-from concurrent.futures import TimeoutError as QueryTimeoutError
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as QueryTimeoutError
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from google.api_core.exceptions import GoogleAPICallError
 from google.cloud import firestore
 from app.database import get_db, query_to_list_with_timeout
@@ -64,7 +64,7 @@ def _with_public_cache(key: str, endpoint: str, build: Callable[[], object], fal
         stale = get_public_cache(scoped_key, allow_stale=True) or get_public_cache(key, allow_stale=True)
         if stale is not None:
             if isinstance(stale, dict):
-                stale["warning"] = "Showing cached news because the database is temporarily unavailable."
+                return {**stale, "warning": "Showing cached news because the database is temporarily unavailable."}
             return stale
         return fallback()
 
@@ -78,7 +78,7 @@ def _with_public_cache(key: str, endpoint: str, build: Callable[[], object], fal
             stale = get_public_cache(key, allow_stale=True)
         if stale is not None:
             if isinstance(stale, dict):
-                stale["warning"] = "Showing cached news because the database is temporarily unavailable."
+                return {**stale, "warning": "Showing cached news because the database is temporarily unavailable."}
             return stale
         return fallback()
 
@@ -189,15 +189,22 @@ def _live_feed_articles() -> tuple[list[NewsArticle], dict[str, NewsSource]]:
     sources: dict[str, NewsSource] = {}
     now = datetime.now(timezone.utc)
 
-    for source_data in DEFAULT_FEEDS:
+    def _fetch_one(source_data: dict):
         source = NewsSource(
             id=source_data["domain"],
             name=source_data["name"],
             domain=source_data["domain"],
             feed_url=source_data["feed_url"],
         )
-        sources[source.id] = source
         fetched, error = _fetch_feed(source)
+        return source, fetched, error
+
+    max_workers = max(1, min(len(DEFAULT_FEEDS), 6))
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        results = list(executor.map(_fetch_one, DEFAULT_FEEDS))
+
+    for source, fetched, error in results:
+        sources[source.id] = source
         if error:
             logger.warning("Public live feed fallback failed for %s: %s", source.name, error)
             continue
@@ -310,11 +317,13 @@ def _fallback_category_page(
     summary="List all published news articles",
 )
 def list_published(
+    response: Response,
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     language: str | None = Query(default=None, pattern="^(en|kn)$"),
     db: firestore.Client = Depends(get_db),
 ) -> PaginatedNews:
+    response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=300"
     def build() -> PaginatedNews:
         query = db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).order_by("published_at", direction=firestore.Query.DESCENDING).limit(settings.public_news_query_limit)
         
@@ -349,9 +358,11 @@ def list_published(
     summary="Curated homepage payload",
 )
 def get_homepage(
+    response: Response,
     language: str | None = Query(default=None, pattern="^(en|kn)$"),
     db: firestore.Client = Depends(get_db),
 ) -> dict:
+    response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=300"
     def build() -> dict:
         sources = _get_sources_map(db)
 
@@ -391,11 +402,13 @@ def get_homepage(
     summary="List breaking news",
 )
 def list_breaking(
+    response: Response,
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     language: str | None = Query(default=None, pattern="^(en|kn)$"),
     db: firestore.Client = Depends(get_db),
 ) -> PaginatedNews:
+    response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=300"
     def build() -> PaginatedNews:
         query = db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).where(filter=firestore.FieldFilter("is_breaking", "==", True)).order_by("published_at", direction=firestore.Query.DESCENDING).limit(settings.public_news_query_limit)
         
@@ -432,11 +445,13 @@ def list_breaking(
 )
 def list_category(
     category: str,
+    response: Response,
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     language: str | None = Query(default=None, pattern="^(en|kn)$"),
     db: firestore.Client = Depends(get_db),
 ) -> PaginatedNews:
+    response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=300"
     cat_param = category.strip().lower()
     
     # Map common category shorthand keys to allowed database categories
@@ -494,12 +509,14 @@ def list_category(
     summary="Search news articles",
 )
 def search_news(
+    response: Response,
     q: str = Query(..., min_length=2),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     language: str | None = Query(default=None, pattern="^(en|kn)$"),
     db: firestore.Client = Depends(get_db),
 ) -> PaginatedNews:
+    response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=300"
     def build() -> PaginatedNews:
         # Firestore doesn't support full-text search out of the box, filtering in memory for demo
         docs = query_to_list_with_timeout(db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).order_by("published_at", direction=firestore.Query.DESCENDING).limit(settings.public_news_query_limit))
@@ -550,9 +567,11 @@ def search_news(
 )
 def get_article_by_slug(
     slug: str,
+    response: Response,
     language: str | None = Query(default=None, pattern="^(en|kn)$"),
     db: firestore.Client = Depends(get_db),
 ) -> NewsArticleDetail:
+    response.headers["Cache-Control"] = "public, max-age=120, stale-while-revalidate=600"
     def build() -> NewsArticleDetail:
         docs = query_to_list_with_timeout(db.collection("news_articles").where(filter=firestore.FieldFilter("slug", "==", slug)).where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).limit(1))
         
@@ -619,7 +638,8 @@ def get_article_by_slug(
     "/live-status",
     summary="Lightweight live-status poll for the user app (no auth required)",
 )
-def get_live_status(db: firestore.Client = Depends(get_db)) -> dict:
+def get_live_status(response: Response, db: firestore.Client = Depends(get_db)) -> dict:
+    response.headers["Cache-Control"] = "public, max-age=30, stale-while-revalidate=60"
     """
     Returns the latest published article's timestamp and current breaking-news count.
     The user app polls this periodically instead of fetching all articles.

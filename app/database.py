@@ -784,17 +784,18 @@ def stream_query_with_timeout(query):
         return query.stream()
 
 
+_query_executor = ThreadPoolExecutor(max_workers=8, thread_name_prefix="firestore-query")
+
+
 def query_to_list_with_timeout(query):
     """Collect a query result with a hard application-level timeout."""
     timeout = max(float(settings.firestore_health_timeout_seconds), 0.1)
-    executor = ThreadPoolExecutor(max_workers=1)
-    future = executor.submit(lambda: list(stream_query_with_timeout(query)))
+    future = _query_executor.submit(lambda: list(stream_query_with_timeout(query)))
     try:
         return future.result(timeout=timeout + 0.5)
     except TimeoutError as exc:
+        future.cancel()
         raise TimeoutError(f"Firestore query timed out after {timeout:.1f}s") from exc
-    finally:
-        executor.shutdown(wait=False, cancel_futures=True)
 
 
 def check_firestore_connectivity() -> None:

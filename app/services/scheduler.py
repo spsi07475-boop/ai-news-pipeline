@@ -7,6 +7,7 @@ APScheduler configuration for the News Automation Pipeline.
 import logging
 import os
 import sys
+import threading
 from datetime import datetime, timedelta, timezone
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.events import EVENT_JOB_EXECUTED, EVENT_JOB_ERROR, EVENT_JOB_MISSED
@@ -373,7 +374,25 @@ def start_scheduler() -> None:
             "Scheduler started – pipeline every %d min.",
             settings.collection_interval_minutes,
         )
-        _schedule_startup_catchup()
+        _schedule_startup_catchup_in_background()
+
+
+def _schedule_startup_catchup_in_background() -> None:
+    """Run startup Firestore catch-up check off the main lifespan thread so port binding is instant."""
+    if _is_testing():
+        return
+
+    def _runner() -> None:
+        try:
+            _schedule_startup_catchup()
+        except Exception as exc:
+            logger.warning("Background startup catch-up check failed: %s", exc)
+
+    threading.Thread(
+        target=_runner,
+        name="scheduler-startup-catchup",
+        daemon=True,
+    ).start()
 
 
 def shutdown_scheduler() -> None:
