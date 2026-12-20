@@ -106,13 +106,28 @@ def _uploaded_at(article: NewsArticle):
     return article.published_at or article.created_at
 
 
+def _is_effectively_pinned(article: NewsArticle) -> bool:
+    if not getattr(article, "is_pinned", False):
+        return False
+    pinned_until = getattr(article, "pinned_until", None)
+    if pinned_until is None:
+        return True
+    if pinned_until.tzinfo is None:
+        pinned_until = pinned_until.replace(tzinfo=timezone.utc)
+    return pinned_until > datetime.now(timezone.utc)
+
+
 def _sort_key(article: NewsArticle, preferred_language: str | None = None):
     latest_time = _uploaded_at(article) or _source_published_at(article)
     timestamp = latest_time.timestamp() if latest_time else 0
     lang_priority = 0
     if preferred_language and _language(article) != preferred_language:
         lang_priority = 1
-    return (lang_priority, getattr(article, "priority", 4), -timestamp)
+    pinned_rank = 0 if _is_effectively_pinned(article) else 1
+    effective_priority = 1 if pinned_rank == 0 else getattr(article, "priority", 4)
+    if pinned_rank == 1 and getattr(article, "is_pinned", False):
+        effective_priority = max(effective_priority, 4)
+    return (pinned_rank, lang_priority, effective_priority, -timestamp)
 
 
 def _language(article: NewsArticle) -> str:
@@ -122,10 +137,18 @@ def _language(article: NewsArticle) -> str:
 def _matches_language(article: NewsArticle, language: str | None) -> bool:
     if language == "en":
         return article.title_en is not None
+    if language == "kn":
+        return (
+            article.title_kn is not None
+            or _language(article) == "kn"
+            or article.title_en is not None
+        )
     return True
 
 
 def _is_live_article(article: NewsArticle) -> bool:
+    if _is_effectively_pinned(article):
+        return True
     return (article_news_datetime(article.model_dump()) or article.created_at) >= live_news_cutoff()
 
 
@@ -140,9 +163,16 @@ def _visible_articles(docs, language: str | None) -> list[NewsArticle]:
 
 
 def _display_summary(article: NewsArticle, preferred_language: str | None = None) -> str | None:
-    if preferred_language == "kn" and _language(article) == "kn":
-        text = clean_text(article.raw_content or "", max_chars=1000).strip()
-        return f"{text[:240].rstrip()}…" if len(text) > 240 else text
+    if preferred_language == "kn":
+        if article.summary_kn:
+            return clean_text(article.summary_kn, max_chars=1000)
+        if _language(article) == "kn":
+            if article.summary:
+                return clean_text(article.summary, max_chars=1000)
+            text = clean_text(article.raw_content or "", max_chars=1000).strip()
+            return f"{text[:240].rstrip()}…" if len(text) > 240 else text
+    if article.summary_en:
+        return clean_text(article.summary_en, max_chars=1000)
     return clean_text(article.summary or "", max_chars=1000)
 
 
@@ -151,9 +181,19 @@ def _to_summary(article: NewsArticle, source: NewsSource | None, preferred_langu
     source_published_at = _source_published_at(article)
     uploaded_at = _uploaded_at(article)
 
-    show_kn = (preferred_language == "kn" and _language(article) == "kn")
-    title = clean_text((article.raw_title if show_kn else (article.title_en or article.raw_title)) or "Untitled", max_chars=500)
+    has_kn = bool(article.title_kn) or _language(article) == "kn"
+    show_kn = (preferred_language == "kn" and has_kn)
+    title = clean_text(
+        (
+            (article.title_kn or article.raw_title)
+            if show_kn
+            else (article.title_en or article.raw_title or article.title_kn)
+        ) or "Untitled",
+        max_chars=500,
+    )
     summary = _display_summary(article, preferred_language) or ""
+    source_name = (article.source_name or (source.name if source else "Unknown")).strip() or "Unknown"
+    source_url = article.source_url or article.original_url or ""
 
     return NewsArticleSummary(
         id=article.id,
@@ -166,10 +206,10 @@ def _to_summary(article: NewsArticle, source: NewsSource | None, preferred_langu
         author=article.author,
         is_breaking=article.is_breaking,
         language="kn" if show_kn else "en",
-        source_name=source.name if source else "Unknown",
+        source_name=source_name,
         source_domain=source.domain if source else "unknown",
-        source_url=article.original_url or "",
-        original_url=article.original_url or "",
+        source_url=source_url,
+        original_url=article.original_url or source_url,
         original_published_at=original_published_at,
         published_at=source_published_at,
         uploaded_at=uploaded_at,
@@ -590,10 +630,27 @@ def get_article_by_slug(
         source_published_at = _source_published_at(article)
         uploaded_at = _uploaded_at(article)
 
-        show_kn = (language == "kn" and _language(article) == "kn")
-        title = clean_text((article.raw_title if show_kn else (article.title_en or article.raw_title)) or "Untitled", max_chars=500)
-        content = clean_text((article.raw_content if show_kn else (article.content_en or article.raw_content)) or "", max_chars=50_000)
+        has_kn = bool(article.title_kn) or _language(article) == "kn"
+        show_kn = (language == "kn" and has_kn)
+        title = clean_text(
+            (
+                (article.title_kn or article.raw_title)
+                if show_kn
+                else (article.title_en or article.raw_title or article.title_kn)
+            ) or "Untitled",
+            max_chars=500,
+        )
+        content = clean_text(
+            (
+                (article.content_kn or article.raw_content)
+                if show_kn
+                else (article.content_en or article.raw_content or article.content_kn)
+            ) or "",
+            max_chars=50_000,
+        )
         summary = _display_summary(article, language) or ""
+        source_name = (article.source_name or (source.name if source else "Unknown")).strip() or "Unknown"
+        source_url = article.source_url or article.original_url or ""
 
         return NewsArticleDetail(
             id=article.id,
@@ -607,10 +664,10 @@ def get_article_by_slug(
             author=article.author,
             is_breaking=article.is_breaking,
             language="kn" if show_kn else "en",
-            source_name=source.name if source else "Unknown",
+            source_name=source_name,
             source_domain=source.domain if source else "unknown",
-            source_url=article.original_url or "",
-            original_url=article.original_url or "",
+            source_url=source_url,
+            original_url=article.original_url or source_url,
             original_published_at=original_published_at,
             published_at=source_published_at,
             uploaded_at=uploaded_at,
@@ -639,7 +696,7 @@ def get_article_by_slug(
     summary="Lightweight live-status poll for the user app (no auth required)",
 )
 def get_live_status(response: Response, db: firestore.Client = Depends(get_db)) -> dict:
-    response.headers["Cache-Control"] = "public, max-age=30, stale-while-revalidate=60"
+    response.headers["Cache-Control"] = "public, max-age=15, stale-while-revalidate=30"
     """
     Returns the latest published article's timestamp and current breaking-news count.
     The user app polls this periodically instead of fetching all articles.

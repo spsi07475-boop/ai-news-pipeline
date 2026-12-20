@@ -5,6 +5,8 @@ Admin endpoints for monitoring pipeline health, source metrics, and scheduling u
 """
 
 import logging
+import threading
+import time
 import httpx
 import base64
 import json
@@ -16,7 +18,7 @@ from zoneinfo import ZoneInfo
 from typing import Optional, List
 from pydantic import BaseModel, Field
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
 from google.cloud import firestore
 from app.config import settings
 
@@ -30,10 +32,11 @@ from app.schemas import (
     SourceHealthCounts,
     SourceHealthSummary,
 )
+from app.services.audit import log_admin_action
 from app.services.monitoring import get_source_health_counts, get_source_health_summary
 from app.services.maintenance import archive_old_published_articles, get_database_health, live_news_cutoff
 from app.services.scheduler import get_scheduler_status
-from app.security import require_admin_api_key
+from app.security import get_current_admin, require_admin_api_key
 from app.services.firestore_utils import model_from_doc
 from app.services.public_cache import clear_public_news_cache, get_public_cache
 from app.services.collector import DEFAULT_FEEDS, _fetch_feed
@@ -115,7 +118,11 @@ def get_source_health(db: firestore.Client = Depends(get_db)):
     "/sources/{source_id}/enable",
     summary="Re-enable a disabled source",
 )
-def enable_source(source_id: str, db: firestore.Client = Depends(get_db)):
+def enable_source(
+    source_id: str,
+    current_admin: dict = Depends(get_current_admin),
+    db: firestore.Client = Depends(get_db),
+):
     doc_ref = db.collection("news_sources").document(source_id)
     doc = doc_ref.get()
     
@@ -143,6 +150,14 @@ def enable_source(source_id: str, db: firestore.Client = Depends(get_db)):
         "consecutive_failures": 0,
         "last_failure_reason": None
     })
+    log_admin_action(
+        db,
+        actor=str(current_admin.get("username") or "admin"),
+        action="source.enable",
+        target_type="source",
+        target_id=source_id,
+        target_title=source.name,
+    )
 
     logger.info(
         "[SOURCE ENABLED] %s (id=%s) re-enabled by admin. "
@@ -162,7 +177,11 @@ def enable_source(source_id: str, db: firestore.Client = Depends(get_db)):
     "/sources/{source_id}/disable",
     summary="Manually disable a source",
 )
-def disable_source(source_id: str, db: firestore.Client = Depends(get_db)):
+def disable_source(
+    source_id: str,
+    current_admin: dict = Depends(get_current_admin),
+    db: firestore.Client = Depends(get_db),
+):
     doc_ref = db.collection("news_sources").document(source_id)
     doc = doc_ref.get()
     
@@ -183,6 +202,14 @@ def disable_source(source_id: str, db: firestore.Client = Depends(get_db)):
 
     source.is_active = False
     doc_ref.update({"is_active": False})
+    log_admin_action(
+        db,
+        actor=str(current_admin.get("username") or "admin"),
+        action="source.disable",
+        target_type="source",
+        target_id=source_id,
+        target_title=source.name,
+    )
 
     logger.info(
         "[SOURCE DISABLED] %s (id=%s) manually disabled by admin.",
@@ -302,14 +329,25 @@ def list_news_archives():
 
 
 @router.post("/archives/run")
-def run_news_archive(db: firestore.Client = Depends(get_db)):
+def run_news_archive(
+    current_admin: dict = Depends(get_current_admin),
+    db: firestore.Client = Depends(get_db),
+):
     """Archive older published news now; deletion only follows a successful upload."""
     try:
-        return archive_old_published_articles(db)
+        result = archive_old_published_articles(db)
+        log_admin_action(
+            db,
+            actor=str(current_admin.get("username") or "admin"),
+            action="archive.run",
+            target_type="archive",
+            details={"deleted": result.get("deleted", 0)} if isinstance(result, dict) else {},
+        )
+        return result
     except Exception as exc:
         logger.error("Manual news archive failed: %s", exc, exc_info=True)
         raise HTTPException(
-            status_code=503,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Archive could not be verified, so no older news was deleted.",
         ) from exc
 
@@ -359,36 +397,83 @@ def generate_unique_slug(db: firestore.Client, title: str) -> str:
         counter += 1
 
 
-def send_breaking_notification(db: firestore.Client, title: str, article_id: str):
+def _serialize_article_doc(doc_id: str, data: dict) -> dict:
+    out = dict(data or {})
+    for k, v in list(out.items()):
+        if isinstance(v, datetime):
+            out[k] = v.isoformat()
+    out["id"] = doc_id
+    return out
+
+
+def _validate_optional_http_url(url: str | None, field_name: str) -> str:
+    cleaned = (url or "").strip()
+    if not cleaned:
+        return ""
+    if not re.match(r"^https?://", cleaned, flags=re.IGNORECASE):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"{field_name} must start with http:// or https://",
+        )
+    return cleaned
+
+
+def _contains_kannada(text: str) -> bool:
+    return bool(re.search(r"[\u0C80-\u0CFF]", text or ""))
+
+
+def _article_display_title(data: dict) -> str:
+    return str(
+        data.get("title_en")
+        or data.get("title_kn")
+        or data.get("raw_title")
+        or "Untitled"
+    )
+
+
+def send_fcm_notification(
+    db: firestore.Client,
+    *,
+    title: str,
+    body: str,
+    article_id: Optional[str] = None,
+    article_slug: Optional[str] = None,
+) -> dict:
     try:
         from firebase_admin import messaging
     except ImportError:
         logger.warning("firebase_admin.messaging could not be imported. Skipping notification.")
-        return
+        return {"sent": False, "token_count": 0, "success_count": 0, "failure_count": 0, "warning": "Firebase messaging SDK unavailable."}
 
     try:
         docs = list(db.collection("device_tokens").stream())
         tokens = [doc.to_dict().get("token") for doc in docs if doc.to_dict() and doc.to_dict().get("token")]
-        
+
         if not tokens:
             logger.info("No registered device tokens found. Skipping FCM notification.")
-            return
+            return {"sent": False, "token_count": 0, "success_count": 0, "failure_count": 0, "warning": "No registered device tokens found."}
 
-        article_slug = str(article_id)
-        article_doc = db.collection("news_articles").document(str(article_id)).get()
-        if article_doc.exists:
-            article_slug = str((article_doc.to_dict() or {}).get("slug") or article_id)
+        resolved_slug = str(article_slug or article_id or "")
+        if article_id and not article_slug:
+            article_doc = db.collection("news_articles").document(str(article_id)).get()
+            if article_doc.exists:
+                resolved_slug = str((article_doc.to_dict() or {}).get("slug") or article_id)
 
-        logger.info("Sending breaking-news FCM notification to %s devices...", len(tokens))
-        
-        # Batch size for MulticastMessage is 500
+        data_payload: dict[str, str] = {}
+        if article_id:
+            data_payload["articleId"] = str(article_id)
+        if resolved_slug:
+            data_payload["articleSlug"] = resolved_slug
+
+        success_count = 0
+        failure_count = 0
         batch_size = 500
         for i in range(0, len(tokens), batch_size):
             chunk = tokens[i : i + batch_size]
             message = messaging.MulticastMessage(
                 notification=messaging.Notification(
-                    title="Samaya Patrika • Breaking News",
-                    body=title,
+                    title=title,
+                    body=body,
                 ),
                 android=messaging.AndroidConfig(
                     priority="high",
@@ -400,88 +485,242 @@ def send_breaking_notification(db: firestore.Client, title: str, article_id: str
                         visibility="public",
                     ),
                 ),
-                data={
-                    "articleId": str(article_id),
-                    "articleSlug": article_slug,
-                },
+                data=data_payload,
                 tokens=chunk,
             )
             response = messaging.send_multicast(message)
+            success_count += int(getattr(response, "success_count", 0))
+            failure_count += int(getattr(response, "failure_count", 0))
             logger.info("FCM batch sent: %s success, %s failure", response.success_count, response.failure_count)
-    except Exception:
-        logger.exception("Failed to send breaking-news notification.")
+
+        return {
+            "sent": True,
+            "token_count": len(tokens),
+            "success_count": success_count,
+            "failure_count": failure_count,
+        }
+    except Exception as exc:
+        logger.exception("Failed to send FCM notification.")
+        return {"sent": False, "token_count": 0, "success_count": 0, "failure_count": 0, "warning": str(exc)}
+
+
+def send_breaking_notification(db: firestore.Client, title: str, article_id: str) -> dict:
+    return send_fcm_notification(
+        db,
+        title="Samaya Patrika • Breaking News",
+        body=title,
+        article_id=article_id,
+    )
 
 
 class AdminArticlePayload(BaseModel):
-    title: str = Field(min_length=3, max_length=300)
+    title: str = Field(default="", max_length=300)
     summary: Optional[str] = Field(default="", max_length=1000)
     content: Optional[str] = Field(default="", max_length=50_000)
+    title_en: Optional[str] = Field(default=None, max_length=300)
+    summary_en: Optional[str] = Field(default=None, max_length=1000)
+    content_en: Optional[str] = Field(default=None, max_length=50_000)
+    title_kn: Optional[str] = Field(default=None, max_length=300)
+    summary_kn: Optional[str] = Field(default=None, max_length=1000)
+    content_kn: Optional[str] = Field(default=None, max_length=50_000)
     category: Optional[str] = Field(default="General", max_length=100)
     image_url: Optional[str] = Field(default="", max_length=2000)
     source_name: Optional[str] = Field(default="Self", max_length=200)
     source_url: Optional[str] = Field(default="", max_length=2000)
     is_breaking: bool = False
+    is_pinned: Optional[bool] = None
+    pinned_until: Optional[datetime] = None
+    priority: Optional[int] = Field(default=None, ge=1, le=5)
+    status: Optional[str] = Field(default="published", pattern="^(draft|published)$")
+    send_notification: bool = False
     tags: List[str] = Field(default_factory=list, max_length=30)
+
+
+def _build_bilingual_article_fields(payload: AdminArticlePayload) -> dict:
+    raw_title_input = (payload.title or "").strip()
+    raw_summary_input = (payload.summary or "").strip()
+    raw_content_input = (payload.content or "").strip()
+
+    t_en = payload.title_en.strip() if payload.title_en is not None else ""
+    s_en = payload.summary_en.strip() if payload.summary_en is not None else ""
+    c_en = payload.content_en.strip() if payload.content_en is not None else ""
+
+    t_kn = payload.title_kn.strip() if payload.title_kn is not None else ""
+    s_kn = payload.summary_kn.strip() if payload.summary_kn is not None else ""
+    c_kn = payload.content_kn.strip() if payload.content_kn is not None else ""
+
+    has_explicit_bilingual = any(
+        val is not None
+        for val in (
+            payload.title_en,
+            payload.summary_en,
+            payload.content_en,
+            payload.title_kn,
+            payload.summary_kn,
+            payload.content_kn,
+        )
+    )
+
+    if has_explicit_bilingual:
+        # Fill missing side gracefully if base fields were also supplied.
+        if not t_en and raw_title_input and not _contains_kannada(raw_title_input):
+            t_en = raw_title_input
+        if not s_en and raw_summary_input and not _contains_kannada(raw_summary_input):
+            s_en = raw_summary_input
+        if not c_en and raw_content_input and not _contains_kannada(raw_content_input):
+            c_en = raw_content_input
+        if not t_kn and raw_title_input and _contains_kannada(raw_title_input):
+            t_kn = raw_title_input
+        if not s_kn and raw_summary_input and _contains_kannada(raw_summary_input):
+            s_kn = raw_summary_input
+        if not c_kn and raw_content_input and _contains_kannada(raw_content_input):
+            c_kn = raw_content_input
+    else:
+        if _contains_kannada(f"{raw_title_input} {raw_summary_input} {raw_content_input}"):
+            t_kn, s_kn, c_kn = raw_title_input, raw_summary_input, raw_content_input
+        else:
+            t_en, s_en, c_en = raw_title_input, raw_summary_input, raw_content_input
+
+    primary_title = t_en or t_kn or raw_title_input
+    if len(primary_title) < 3:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Provide a title of at least 3 characters in English or Kannada.",
+        )
+
+    primary_content = c_en or c_kn or raw_content_input
+    primary_summary = s_en or s_kn or raw_summary_input
+    original_language = "kn" if (t_kn and not t_en) else "en"
+
+    return {
+        "raw_title": t_kn if original_language == "kn" else primary_title,
+        "raw_content": c_kn if original_language == "kn" else primary_content,
+        "summary": s_en or s_kn or primary_summary,
+        "title_en": t_en or None,
+        "summary_en": s_en or None,
+        "content_en": c_en or None,
+        "title_kn": t_kn or None,
+        "summary_kn": s_kn or None,
+        "content_kn": c_kn or None,
+        "original_language": original_language,
+        "_slug_source": t_en or t_kn or primary_title,
+    }
+
+
+def _resolve_priority_and_pin(
+    *,
+    is_pinned: Optional[bool],
+    priority: Optional[int],
+    is_breaking: bool,
+    existing_pinned: bool = False,
+    existing_priority: int = 4,
+) -> tuple[bool, int]:
+    pinned = existing_pinned if is_pinned is None else bool(is_pinned)
+    if pinned:
+        return True, 1
+    if priority is not None:
+        return int(priority) == 1, int(priority)
+    if is_breaking:
+        return False, min(existing_priority, 2) if existing_priority else 2
+    if is_pinned is False and existing_pinned:
+        return False, 4
+    return False, existing_priority or 4
 
 
 @router.post("/articles")
 def create_article(
     payload: AdminArticlePayload,
+    current_admin: dict = Depends(get_current_admin),
     db: firestore.Client = Depends(get_db),
 ):
     try:
-        # Check / Create default manual source
+        image_url = _validate_optional_http_url(payload.image_url, "Image URL")
+        source_url = _validate_optional_http_url(payload.source_url, "Source URL")
+        bilingual = _build_bilingual_article_fields(payload)
+        slug_source = bilingual.pop("_slug_source")
+
+        # Ensure default manual source exists
         source_ref = db.collection("news_sources").document("admin")
         if not source_ref.get().exists:
             source_ref.set({
                 "id": "admin",
-                "name": payload.source_name or "Admin Manual",
+                "name": "Samaya Patrika Desk",
                 "domain": "samayapatrika.app",
                 "feed_url": "",
                 "is_active": True,
                 "consecutive_failures": 0,
             })
-            
-        slug = generate_unique_slug(db, payload.title)
-        url_hash = hashlib.md5(slug.encode('utf-8')).hexdigest()
+
+        slug = generate_unique_slug(db, slug_source)
+        url_hash = hashlib.md5(slug.encode("utf-8")).hexdigest()
         article_id = str(uuid.uuid4())
-        
         now = datetime.now(timezone.utc)
-        
-        is_kannada = bool(re.search(r"[\u0C80-\u0CFF]", f"{payload.title} {payload.content or ''}"))
+        target_status = payload.status if payload.status in (ArticleStatus.DRAFT.value, ArticleStatus.PUBLISHED.value) else ArticleStatus.PUBLISHED.value
+        is_pinned, priority = _resolve_priority_and_pin(
+            is_pinned=payload.is_pinned,
+            priority=payload.priority,
+            is_breaking=payload.is_breaking,
+            existing_pinned=False,
+            existing_priority=4,
+        )
+        actor = str(current_admin.get("username") or "Administrator")
+        source_name = (payload.source_name or "Self").strip() or "Self"
+
         article_data = {
             "id": article_id,
             "source_id": "admin",
+            "source_name": source_name,
+            "source_url": source_url or f"https://samayapatrika.app/article/{slug}",
             "url_hash": url_hash,
             "dedup_key": url_hash,
-            "original_url": payload.source_url or f"https://samayapatrika.app/article/{slug}",
-            "raw_title": payload.title,
-            "title_en": None if is_kannada else payload.title,
-            "raw_content": payload.content,
-            "content_en": None if is_kannada else payload.content,
-            "summary": payload.summary if not is_kannada else None,
-            "original_language": "kn" if is_kannada else "en",
+            "original_url": source_url or f"https://samayapatrika.app/article/{slug}",
+            **bilingual,
             "category": payload.category or "General",
-            "tags": payload.tags,
-            "image_url": payload.image_url,
-            "author": "Administrator",
+            "tags": [t.strip() for t in payload.tags if t and t.strip()],
+            "image_url": image_url,
+            "author": actor,
             "is_breaking": payload.is_breaking,
-            "status": ArticleStatus.PUBLISHED.value, # Published directly
+            "is_pinned": is_pinned,
+            "pinned_until": payload.pinned_until if is_pinned else None,
+            "status": target_status,
             "slug": slug,
             "quality_score": 10.0,
-            "priority": 1 if payload.is_breaking else 4,
+            "priority": priority,
             "created_at": now,
             "updated_at": now,
-            "published_at": now,
+            "published_at": now if target_status == ArticleStatus.PUBLISHED.value else None,
         }
-        
+
         db.collection("news_articles").document(article_id).set(article_data)
-        clear_public_news_cache()
-        
-        if payload.is_breaking:
-            send_breaking_notification(db, payload.title, article_id)
-            
-        return article_data
+        if target_status == ArticleStatus.PUBLISHED.value:
+            clear_public_news_cache()
+
+        notification_result = None
+        if target_status == ArticleStatus.PUBLISHED.value and payload.send_notification:
+            notification_result = send_breaking_notification(db, _article_display_title(article_data), article_id)
+
+        log_admin_action(
+            db,
+            actor=actor,
+            action="article.publish" if target_status == ArticleStatus.PUBLISHED.value else "article.create",
+            target_type="article",
+            target_id=article_id,
+            target_title=_article_display_title(article_data),
+            details={
+                "status": target_status,
+                "category": article_data["category"],
+                "is_breaking": payload.is_breaking,
+                "is_pinned": is_pinned,
+                "notification_sent": bool(notification_result and notification_result.get("sent")),
+            },
+        )
+
+        serialized = _serialize_article_doc(article_id, article_data)
+        if notification_result is not None:
+            serialized["notification"] = notification_result
+        return serialized
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error creating manual article: {e}", exc_info=True)
         raise HTTPException(
@@ -494,6 +733,7 @@ def create_article(
 def update_article(
     article_id: str,
     payload: AdminArticlePayload,
+    current_admin: dict = Depends(get_current_admin),
     db: firestore.Client = Depends(get_db),
 ):
     try:
@@ -501,48 +741,80 @@ def update_article(
         doc = doc_ref.get()
         if not doc.exists:
             raise HTTPException(status_code=404, detail="Article not found")
-            
+
         old_data = doc.to_dict() or {}
-        
-        # If title changed, update slug
+        image_url = _validate_optional_http_url(payload.image_url, "Image URL")
+        source_url = _validate_optional_http_url(payload.source_url, "Source URL")
+        bilingual = _build_bilingual_article_fields(payload)
+        slug_source = bilingual.pop("_slug_source")
+
         slug = old_data.get("slug")
-        if not slug or old_data.get("raw_title") != payload.title:
-            slug = generate_unique_slug(db, payload.title)
-            
+        old_title = _article_display_title(old_data)
+        if not slug or old_title != slug_source:
+            slug = generate_unique_slug(db, slug_source)
+
         now = datetime.now(timezone.utc)
-        
-        is_kannada = bool(re.search(r"[\u0C80-\u0CFF]", f"{payload.title} {payload.content or ''}"))
+        old_status = old_data.get("status", ArticleStatus.DRAFT.value)
+        new_status = payload.status if payload.status in (ArticleStatus.DRAFT.value, ArticleStatus.PUBLISHED.value) else old_status
+        is_pinned, priority = _resolve_priority_and_pin(
+            is_pinned=payload.is_pinned,
+            priority=payload.priority,
+            is_breaking=payload.is_breaking,
+            existing_pinned=bool(old_data.get("is_pinned", False)),
+            existing_priority=int(old_data.get("priority") or 4),
+        )
+        source_name = (payload.source_name or old_data.get("source_name") or "Self").strip() or "Self"
+
         update_data = {
-            "raw_title": payload.title,
-            "title_en": None if is_kannada else payload.title,
-            "raw_content": payload.content,
-            "content_en": None if is_kannada else payload.content,
-            "summary": payload.summary if not is_kannada else None,
-            "original_language": "kn" if is_kannada else "en",
+            **bilingual,
             "category": payload.category or "General",
-            "tags": payload.tags,
-            "image_url": payload.image_url,
+            "tags": [t.strip() for t in payload.tags if t and t.strip()],
+            "image_url": image_url,
+            "source_name": source_name,
+            "source_url": source_url or old_data.get("source_url") or old_data.get("original_url") or "",
             "is_breaking": payload.is_breaking,
+            "is_pinned": is_pinned,
+            "pinned_until": payload.pinned_until if is_pinned else None,
+            "priority": priority,
+            "status": new_status,
             "slug": slug,
             "updated_at": now,
         }
-        
-        # If breaking toggled true, send notification
-        was_breaking = old_data.get("is_breaking", False)
-        if payload.is_breaking and not was_breaking:
-            send_breaking_notification(db, payload.title, article_id)
-            
+        if source_url:
+            update_data["original_url"] = source_url
+        if new_status == ArticleStatus.PUBLISHED.value and not old_data.get("published_at"):
+            update_data["published_at"] = now
+
         doc_ref.update(update_data)
         clear_public_news_cache()
-        
-        # Return merged dict
+
         merged = {**old_data, **update_data}
-        merged = {**old_data, **update_data}
-        # convert datetimes to iso strings for json compatibility
-        for k, v in merged.items():
-            if isinstance(v, datetime):
-                merged[k] = v.isoformat()
-        return merged
+        notification_result = None
+        if new_status == ArticleStatus.PUBLISHED.value and payload.send_notification:
+            notification_result = send_breaking_notification(db, _article_display_title(merged), article_id)
+
+        log_admin_action(
+            db,
+            actor=str(current_admin.get("username") or "admin"),
+            action="article.update",
+            target_type="article",
+            target_id=article_id,
+            target_title=_article_display_title(merged),
+            details={
+                "old_status": old_status,
+                "new_status": new_status,
+                "category": update_data["category"],
+                "is_breaking": payload.is_breaking,
+                "is_pinned": is_pinned,
+                "priority": priority,
+                "notification_sent": bool(notification_result and notification_result.get("sent")),
+            },
+        )
+
+        serialized = _serialize_article_doc(article_id, merged)
+        if notification_result is not None:
+            serialized["notification"] = notification_result
+        return serialized
     except HTTPException:
         raise
     except Exception as e:
@@ -553,18 +825,125 @@ def update_article(
         )
 
 
-@router.delete("/articles/{article_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_article(
+class ArticleStatusPayload(BaseModel):
+    status: str = Field(pattern="^(draft|published)$")
+
+
+@router.post("/articles/{article_id}/status")
+def set_article_status(
     article_id: str,
+    payload: ArticleStatusPayload,
+    current_admin: dict = Depends(get_current_admin),
     db: firestore.Client = Depends(get_db),
 ):
+    doc_ref = db.collection("news_articles").document(article_id)
+    doc = doc_ref.get()
+    if not doc.exists:
+        raise HTTPException(status_code=404, detail="Article not found")
+    data = doc.to_dict() or {}
+    if data.get("status") == ArticleStatus.DELETED.value:
+        raise HTTPException(status_code=409, detail="Restore this article from Trash before changing its status.")
+    now = datetime.now(timezone.utc)
+    updates = {"status": payload.status, "updated_at": now}
+    if payload.status == ArticleStatus.PUBLISHED.value and not data.get("published_at"):
+        updates["published_at"] = now
+    doc_ref.update(updates)
+    clear_public_news_cache()
+    log_admin_action(
+        db,
+        actor=str(current_admin.get("username") or "admin"),
+        action="article.publish" if payload.status == ArticleStatus.PUBLISHED.value else "article.unpublish",
+        target_type="article",
+        target_id=article_id,
+        target_title=_article_display_title(data),
+    )
+    return {"id": article_id, "status": payload.status}
+
+
+class ArticlePinPayload(BaseModel):
+    is_pinned: Optional[bool] = None
+    priority: Optional[int] = Field(default=None, ge=1, le=5)
+    pinned_until: Optional[datetime] = None
+
+
+@router.post("/articles/{article_id}/pin")
+def pin_article(
+    article_id: str,
+    payload: ArticlePinPayload = Body(default=ArticlePinPayload()),
+    current_admin: dict = Depends(get_current_admin),
+    db: firestore.Client = Depends(get_db),
+):
+    doc_ref = db.collection("news_articles").document(article_id)
+    doc = doc_ref.get()
+    if not doc.exists:
+        raise HTTPException(status_code=404, detail="Article not found")
+    data = doc.to_dict() or {}
+    current_pinned = bool(data.get("is_pinned", False))
+    target_pinned = (not current_pinned) if payload.is_pinned is None else bool(payload.is_pinned)
+    priority = 1 if target_pinned else (payload.priority if payload.priority is not None else 4)
+    if priority == 1 and not target_pinned and payload.priority is None:
+        priority = 4
+    doc_ref.update({
+        "is_pinned": target_pinned,
+        "priority": priority,
+        "pinned_until": payload.pinned_until if target_pinned else None,
+        "updated_at": datetime.now(timezone.utc),
+    })
+    clear_public_news_cache()
+    log_admin_action(
+        db,
+        actor=str(current_admin.get("username") or "admin"),
+        action="article.pin",
+        target_type="article",
+        target_id=article_id,
+        target_title=_article_display_title(data),
+        details={"is_pinned": target_pinned, "priority": priority},
+    )
+    return {"id": article_id, "is_pinned": target_pinned, "priority": priority}
+
+
+@router.delete("/articles/{article_id}")
+def delete_article(
+    article_id: str,
+    current_admin: dict = Depends(get_current_admin),
+    db: firestore.Client = Depends(get_db),
+):
+    """Soft delete an article into Trash so it is immediately hidden from readers."""
     try:
         doc_ref = db.collection("news_articles").document(article_id)
-        if not doc_ref.get().exists:
+        doc = doc_ref.get()
+        if not doc.exists:
             raise HTTPException(status_code=404, detail="Article not found")
-        doc_ref.delete()
+        data = doc.to_dict() or {}
+        if data.get("status") == ArticleStatus.DELETED.value:
+            return {"id": article_id, "status": ArticleStatus.DELETED.value, "already_deleted": True}
+        previous_status = data.get("status") or ArticleStatus.DRAFT.value
+        now = datetime.now(timezone.utc)
+        actor = str(current_admin.get("username") or "admin")
+        doc_ref.update({
+            "previous_status": previous_status,
+            "status": ArticleStatus.DELETED.value,
+            "deleted_at": now,
+            "deleted_by": actor,
+            "is_pinned": False,
+            "updated_at": now,
+        })
         clear_public_news_cache()
-        return None
+        log_admin_action(
+            db,
+            actor=actor,
+            action="article.trash",
+            target_type="article",
+            target_id=article_id,
+            target_title=_article_display_title(data),
+            details={"previous_status": previous_status},
+        )
+        return {
+            "id": article_id,
+            "status": ArticleStatus.DELETED.value,
+            "previous_status": previous_status,
+            "deleted_at": now.isoformat(),
+        }
     except HTTPException:
         raise
     except Exception as e:
@@ -575,9 +954,89 @@ def delete_article(
         )
 
 
+class RestoreArticlePayload(BaseModel):
+    target_status: Optional[str] = Field(default=None, pattern="^(draft|published)$")
+
+
+@router.post("/articles/{article_id}/restore")
+def restore_article(
+    article_id: str,
+    payload: RestoreArticlePayload = Body(default=RestoreArticlePayload()),
+    current_admin: dict = Depends(get_current_admin),
+    db: firestore.Client = Depends(get_db),
+):
+    doc_ref = db.collection("news_articles").document(article_id)
+    doc = doc_ref.get()
+    if not doc.exists:
+        raise HTTPException(status_code=404, detail="Article not found")
+    data = doc.to_dict() or {}
+    if data.get("status") != ArticleStatus.DELETED.value:
+        raise HTTPException(status_code=409, detail="Article is not in Trash.")
+    restored_status = payload.target_status or data.get("previous_status") or ArticleStatus.DRAFT.value
+    if restored_status == ArticleStatus.DELETED.value:
+        restored_status = ArticleStatus.DRAFT.value
+    now = datetime.now(timezone.utc)
+    updates = {
+        "status": restored_status,
+        "previous_status": None,
+        "deleted_at": None,
+        "deleted_by": None,
+        "updated_at": now,
+    }
+    if restored_status == ArticleStatus.PUBLISHED.value and not data.get("published_at"):
+        updates["published_at"] = now
+    doc_ref.update(updates)
+    clear_public_news_cache()
+    log_admin_action(
+        db,
+        actor=str(current_admin.get("username") or "admin"),
+        action="article.restore",
+        target_type="article",
+        target_id=article_id,
+        target_title=_article_display_title(data),
+        details={"restored_status": restored_status},
+    )
+    return {"id": article_id, "status": restored_status}
+
+
+@router.delete("/articles/{article_id}/permanent", status_code=status.HTTP_204_NO_CONTENT)
+def permanent_delete_article(
+    article_id: str,
+    current_admin: dict = Depends(get_current_admin),
+    db: firestore.Client = Depends(get_db),
+):
+    doc_ref = db.collection("news_articles").document(article_id)
+    doc = doc_ref.get()
+    if not doc.exists:
+        raise HTTPException(status_code=404, detail="Article not found")
+    data = doc.to_dict() or {}
+    if data.get("status") != ArticleStatus.DELETED.value:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Move the article to Trash before permanently deleting it.",
+        )
+    doc_ref.delete()
+    clear_public_news_cache()
+    log_admin_action(
+        db,
+        actor=str(current_admin.get("username") or "admin"),
+        action="article.delete_permanent",
+        target_type="article",
+        target_id=article_id,
+        target_title=_article_display_title(data),
+    )
+    return None
+
+
+class BreakingTogglePayload(BaseModel):
+    send_notification: bool = False
+
+
 @router.post("/articles/{article_id}/breaking")
 def toggle_breaking_news(
     article_id: str,
+    payload: BreakingTogglePayload = Body(default=BreakingTogglePayload()),
+    current_admin: dict = Depends(get_current_admin),
     db: firestore.Client = Depends(get_db),
 ):
     try:
@@ -585,21 +1044,33 @@ def toggle_breaking_news(
         doc = doc_ref.get()
         if not doc.exists:
             raise HTTPException(status_code=404, detail="Article not found")
-            
+
         data = doc.to_dict() or {}
         new_breaking_val = not data.get("is_breaking", False)
-        
+
         doc_ref.update({
             "is_breaking": new_breaking_val,
-            "updated_at": datetime.now(timezone.utc)
+            "updated_at": datetime.now(timezone.utc),
         })
         clear_public_news_cache()
-        
-        if new_breaking_val:
-            title = data.get("title_en") or data.get("raw_title") or "Breaking News"
-            send_breaking_notification(db, title, article_id)
-            
-        return {"is_breaking": new_breaking_val}
+
+        notification_result = None
+        if new_breaking_val and payload.send_notification and data.get("status") == ArticleStatus.PUBLISHED.value:
+            notification_result = send_breaking_notification(db, _article_display_title(data), article_id)
+
+        log_admin_action(
+            db,
+            actor=str(current_admin.get("username") or "admin"),
+            action="article.breaking",
+            target_type="article",
+            target_id=article_id,
+            target_title=_article_display_title(data),
+            details={"is_breaking": new_breaking_val, "notification_sent": bool(notification_result and notification_result.get("sent"))},
+        )
+        res = {"is_breaking": new_breaking_val}
+        if notification_result is not None:
+            res["notification"] = notification_result
+        return res
     except HTTPException:
         raise
     except Exception as e:
@@ -618,24 +1089,267 @@ class CategoryPatchPayload(BaseModel):
 def patch_article_category(
     article_id: str,
     payload: CategoryPatchPayload,
+    current_admin: dict = Depends(get_current_admin),
     db: firestore.Client = Depends(get_db),
 ):
     """Quick inline category update — no need to open the full edit modal."""
     try:
         doc_ref = db.collection("news_articles").document(article_id)
-        if not doc_ref.get().exists:
+        doc = doc_ref.get()
+        if not doc.exists:
             raise HTTPException(status_code=404, detail="Article not found")
+        data = doc.to_dict() or {}
         doc_ref.update({
             "category": payload.category,
             "updated_at": datetime.now(timezone.utc),
         })
         clear_public_news_cache()
+        log_admin_action(
+            db,
+            actor=str(current_admin.get("username") or "admin"),
+            action="article.category",
+            target_type="article",
+            target_id=article_id,
+            target_title=_article_display_title(data),
+            details={"old_category": data.get("category"), "new_category": payload.category},
+        )
         return {"id": article_id, "category": payload.category}
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Error updating category: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Failed to update category: {str(e)}")
+
+
+class BulkArticleActionPayload(BaseModel):
+    article_ids: List[str] = Field(min_length=1, max_length=100)
+    action: str = Field(
+        pattern="^(trash|restore|delete_permanent|publish|unpublish|set_category|set_breaking|clear_breaking)$"
+    )
+    category: Optional[str] = Field(default=None, max_length=100)
+    target_status: Optional[str] = Field(default=None, pattern="^(draft|published)$")
+
+
+@router.post("/articles/bulk")
+def bulk_article_action(
+    payload: BulkArticleActionPayload,
+    current_admin: dict = Depends(get_current_admin),
+    db: firestore.Client = Depends(get_db),
+):
+    if payload.action == "set_category" and not (payload.category or "").strip():
+        raise HTTPException(status_code=422, detail="Category is required for set_category bulk action.")
+
+    now = datetime.now(timezone.utc)
+    actor = str(current_admin.get("username") or "admin")
+    processed = 0
+    skipped = 0
+
+    for aid in dict.fromkeys(payload.article_ids):
+        ref = db.collection("news_articles").document(aid)
+        doc = ref.get()
+        if not doc.exists:
+            skipped += 1
+            continue
+        data = doc.to_dict() or {}
+        st = data.get("status")
+
+        if payload.action == "trash":
+            if st == ArticleStatus.DELETED.value:
+                skipped += 1
+                continue
+            ref.update({
+                "previous_status": st or ArticleStatus.DRAFT.value,
+                "status": ArticleStatus.DELETED.value,
+                "deleted_at": now,
+                "deleted_by": actor,
+                "is_pinned": False,
+                "updated_at": now,
+            })
+        elif payload.action == "restore":
+            if st != ArticleStatus.DELETED.value:
+                skipped += 1
+                continue
+            restored = payload.target_status or data.get("previous_status") or ArticleStatus.DRAFT.value
+            if restored == ArticleStatus.DELETED.value:
+                restored = ArticleStatus.DRAFT.value
+            updates = {"status": restored, "previous_status": None, "deleted_at": None, "deleted_by": None, "updated_at": now}
+            if restored == ArticleStatus.PUBLISHED.value and not data.get("published_at"):
+                updates["published_at"] = now
+            ref.update(updates)
+        elif payload.action == "delete_permanent":
+            if st != ArticleStatus.DELETED.value:
+                skipped += 1
+                continue
+            ref.delete()
+        elif payload.action == "publish":
+            if st == ArticleStatus.DELETED.value:
+                skipped += 1
+                continue
+            updates = {"status": ArticleStatus.PUBLISHED.value, "updated_at": now}
+            if not data.get("published_at"):
+                updates["published_at"] = now
+            ref.update(updates)
+        elif payload.action == "unpublish":
+            if st == ArticleStatus.DELETED.value:
+                skipped += 1
+                continue
+            ref.update({"status": ArticleStatus.DRAFT.value, "updated_at": now})
+        elif payload.action == "set_category":
+            ref.update({"category": payload.category.strip(), "updated_at": now})
+        elif payload.action == "set_breaking":
+            ref.update({"is_breaking": True, "updated_at": now})
+        elif payload.action == "clear_breaking":
+            ref.update({"is_breaking": False, "updated_at": now})
+        processed += 1
+
+    if processed:
+        clear_public_news_cache()
+        log_admin_action(
+            db,
+            actor=actor,
+            action="article.bulk",
+            target_type="article",
+            details={
+                "bulk_action": payload.action,
+                "processed": processed,
+                "skipped": skipped,
+                "category": payload.category,
+            },
+        )
+    return {"action": payload.action, "processed": processed, "skipped": skipped}
+
+
+# ── Audit Logs & Push Broadcasts ──────────────────────────────────────────────
+
+@router.get("/audit-logs")
+def list_audit_logs(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=30, ge=1, le=100),
+    action: Optional[str] = Query(default=None),
+    actor: Optional[str] = Query(default=None),
+    db: firestore.Client = Depends(get_db),
+):
+    docs = list(
+        db.collection("admin_audit_logs")
+        .order_by("created_at", direction=firestore.Query.DESCENDING)
+        .limit(400)
+        .stream()
+    )
+    items = []
+    action_filter = (action or "").strip().lower()
+    actor_filter = (actor or "").strip().lower()
+    for doc in docs:
+        data = doc.to_dict() or {}
+        if action_filter and action_filter not in str(data.get("action", "")).lower():
+            continue
+        if actor_filter and actor_filter not in str(data.get("actor", "")).lower():
+            continue
+        items.append(_serialize_article_doc(doc.id, data))
+
+    total = len(items)
+    start = (page - 1) * page_size
+    end = start + page_size
+    return {"total": total, "page": page, "page_size": page_size, "items": items[start:end]}
+
+
+_BROADCAST_COOLDOWN_SECONDS = 30
+_last_broadcast_at: float = 0.0
+_broadcast_lock = threading.Lock()
+
+
+@router.get("/notifications/stats")
+def get_notification_stats(db: firestore.Client = Depends(get_db)):
+    try:
+        token_count = db.collection("device_tokens").count().get()[0][0].value
+    except Exception:
+        token_count = len(list(db.collection("device_tokens").stream()))
+
+    recent = []
+    try:
+        docs = list(
+            db.collection("notification_broadcasts")
+            .order_by("created_at", direction=firestore.Query.DESCENDING)
+            .limit(20)
+            .stream()
+        )
+        recent = [_serialize_article_doc(doc.id, doc.to_dict() or {}) for doc in docs]
+    except Exception as exc:
+        logger.warning("Failed to list notification broadcasts: %s", exc)
+
+    return {
+        "registered_devices": token_count,
+        "cooldown_seconds": _BROADCAST_COOLDOWN_SECONDS,
+        "last_broadcast_at": recent[0].get("created_at") if recent else None,
+        "history": recent,
+    }
+
+
+class BroadcastNotificationPayload(BaseModel):
+    title: str = Field(min_length=2, max_length=120)
+    body: str = Field(min_length=2, max_length=300)
+    article_id: Optional[str] = Field(default=None, max_length=128)
+    article_slug: Optional[str] = Field(default=None, max_length=300)
+
+
+@router.post("/notifications/broadcast")
+def broadcast_notification(
+    payload: BroadcastNotificationPayload,
+    current_admin: dict = Depends(get_current_admin),
+    db: firestore.Client = Depends(get_db),
+):
+    global _last_broadcast_at
+    with _broadcast_lock:
+        now_mono = time.monotonic()
+        elapsed = now_mono - _last_broadcast_at
+        if _last_broadcast_at > 0 and elapsed < _BROADCAST_COOLDOWN_SECONDS:
+            wait_for = int(_BROADCAST_COOLDOWN_SECONDS - elapsed) + 1
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=f"Please wait {wait_for}s before sending another push broadcast.",
+            )
+        _last_broadcast_at = now_mono
+
+    result = send_fcm_notification(
+        db,
+        title=payload.title.strip(),
+        body=payload.body.strip(),
+        article_id=payload.article_id or None,
+        article_slug=payload.article_slug or None,
+    )
+    broadcast_id = str(uuid.uuid4())
+    actor = str(current_admin.get("username") or "admin")
+    record = {
+        "id": broadcast_id,
+        "title": payload.title.strip(),
+        "body": payload.body.strip(),
+        "article_id": payload.article_id or None,
+        "article_slug": payload.article_slug or None,
+        "sent_by": actor,
+        "token_count": result.get("token_count", 0),
+        "success_count": result.get("success_count", 0),
+        "failure_count": result.get("failure_count", 0),
+        "warning": result.get("warning"),
+        "created_at": datetime.now(timezone.utc),
+    }
+    try:
+        db.collection("notification_broadcasts").document(broadcast_id).set(record)
+    except Exception as exc:
+        logger.warning("Failed to record broadcast history: %s", exc)
+
+    log_admin_action(
+        db,
+        actor=actor,
+        action="notification.broadcast",
+        target_type="notification",
+        target_id=broadcast_id,
+        target_title=payload.title.strip(),
+        details={
+            "token_count": record["token_count"],
+            "success_count": record["success_count"],
+            "failure_count": record["failure_count"],
+        },
+    )
+    return _serialize_article_doc(broadcast_id, record)
 
 
 # ── Auto-backup trigger ────────────────────────────────────────────────────────
@@ -861,45 +1575,129 @@ def _maybe_trigger_backup(db: firestore.Client) -> None:
 
 @router.get("/articles")
 def list_admin_articles(
-    page: int = 1,
-    page_size: int = 100,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=40, ge=1, le=200),
+    q: Optional[str] = Query(default=None),
+    status_filter: Optional[str] = Query(default=None, alias="status"),
+    category: Optional[str] = Query(default=None),
+    is_breaking: Optional[bool] = Query(default=None),
+    is_pinned: Optional[bool] = Query(default=None),
     db: firestore.Client = Depends(get_db),
 ):
     """
-    Admin article listing — returns ALL articles (published + failed + rejected),
-    paginated. Minimum page_size enforced at 40, maximum at 200.
-    Also triggers a background GitHub backup if the collection is getting large.
+    Admin article listing with server-side search and filters (single-field/bounded
+    Firestore query + in-memory filtering so no new composite indexes are required).
+    By default excludes soft-deleted articles (`status == 'deleted'`) unless
+    `status=deleted` or `status=all_including_deleted` is requested.
     """
-    page_size = max(40, min(200, page_size))
+    page_size = max(1, min(200, page_size))
+    normalized_status = (status_filter or "").strip().lower()
+    normalized_category = (category or "").strip().lower()
+    search_lower = (q or "").strip().lower()
+    has_filters = any([
+        normalized_status and normalized_status not in ("all",),
+        normalized_category and normalized_category not in ("all",),
+        bool(search_lower),
+        is_breaking is not None,
+        is_pinned is not None,
+    ])
     try:
-        query = (
-            db.collection("news_articles")
-              .order_by("created_at", direction=firestore.Query.DESCENDING)
-              .limit(page * page_size)
-        )
-        docs = list(query.stream())
-        try:
-            total = db.collection("news_articles").count().get()[0][0].value
-        except Exception:
-            total = len(docs)
+        fetch_limit = max(page * page_size + 60, 500 if has_filters else 240)
+        fetch_limit = min(fetch_limit, 800)
+
+        if normalized_status == ArticleStatus.DELETED.value:
+            # Query only trashed items without compound index
+            docs = list(
+                db.collection("news_articles")
+                .where(filter=firestore.FieldFilter("status", "==", ArticleStatus.DELETED.value))
+                .limit(500)
+                .stream()
+            )
+            docs.sort(
+                key=lambda d: str((d.to_dict() or {}).get("deleted_at") or (d.to_dict() or {}).get("updated_at") or ""),
+                reverse=True,
+            )
+        else:
+            docs = list(
+                db.collection("news_articles")
+                .order_by("created_at", direction=firestore.Query.DESCENDING)
+                .limit(fetch_limit)
+                .stream()
+            )
+
+        filtered = []
+        for doc in docs:
+            data = doc.to_dict() or {}
+            doc_status = str(data.get("status") or ArticleStatus.DRAFT.value).lower()
+            if normalized_status == ArticleStatus.DELETED.value:
+                if doc_status != ArticleStatus.DELETED.value:
+                    continue
+            elif normalized_status == "all_including_deleted":
+                pass
+            elif normalized_status and normalized_status != "all":
+                if doc_status != normalized_status:
+                    continue
+            else:
+                if doc_status == ArticleStatus.DELETED.value:
+                    continue
+
+            if normalized_category and normalized_category != "all":
+                if str(data.get("category") or "General").lower() != normalized_category:
+                    continue
+
+            if is_breaking is not None and bool(data.get("is_breaking", False)) != is_breaking:
+                continue
+
+            if is_pinned is not None and bool(data.get("is_pinned", False)) != is_pinned:
+                continue
+
+            if search_lower:
+                haystack = " ".join([
+                    str(data.get("title_en") or ""),
+                    str(data.get("title_kn") or ""),
+                    str(data.get("raw_title") or ""),
+                    str(data.get("summary") or ""),
+                    str(data.get("summary_en") or ""),
+                    str(data.get("summary_kn") or ""),
+                    str(data.get("source_name") or ""),
+                    str(data.get("category") or ""),
+                    " ".join(data.get("tags") or []),
+                ]).lower()
+                if search_lower not in haystack:
+                    continue
+
+            filtered.append(_serialize_article_doc(doc.id, data))
+
+        # Keep pinned items on top inside active News Hub views
+        if normalized_status != ArticleStatus.DELETED.value:
+            filtered.sort(
+                key=lambda item: (
+                    0 if item.get("is_pinned") else 1,
+                    int(item.get("priority") or 4),
+                    item.get("created_at") or "",
+                ),
+            )
+            # Sort non-pinned newest first accurately
+            pinned = [x for x in filtered if x.get("is_pinned")]
+            unpinned = [x for x in filtered if not x.get("is_pinned")]
+            pinned.sort(key=lambda x: str(x.get("published_at") or x.get("created_at") or ""), reverse=True)
+            unpinned.sort(key=lambda x: str(x.get("created_at") or x.get("published_at") or ""), reverse=True)
+            filtered = pinned + unpinned
+
+        total = len(filtered)
         start = (page - 1) * page_size
         end = start + page_size
-        page_docs = docs[start:end]
+        page_items = filtered[start:end]
 
-        articles = []
-        for doc in page_docs:
-            data = doc.to_dict() or {}
-            # Serialize datetimes
-            for k, v in data.items():
-                if isinstance(v, datetime):
-                    data[k] = v.isoformat()
-            data["id"] = doc.id
-            articles.append(data)
-
-        # Trigger backup check in background (non-blocking)
         _maybe_trigger_backup(db)
 
-        return {"total": total, "page": page, "page_size": page_size, "items": articles}
+        return {
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "items": page_items,
+            "capped": len(docs) >= fetch_limit,
+        }
     except Exception as e:
         cached = _cached_public_articles_for_admin(page, page_size)
         if cached:

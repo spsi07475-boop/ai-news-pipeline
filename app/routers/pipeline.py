@@ -22,9 +22,10 @@ from app.schemas import (
     ReviewRequest,
     SourceStatsResponse,
 )
+from app.services.audit import log_admin_action
 from app.services.pipeline import run_pipeline
 from app.services.publisher import approve_item, reject_item
-from app.security import require_admin_api_key
+from app.security import get_current_admin, require_admin_api_key
 from app.services.firestore_utils import model_from_doc
 from app.services.public_cache import clear_public_news_cache
 
@@ -141,6 +142,7 @@ def get_review_queue(
 def approve_queue_item(
     item_id: str,
     body: ReviewRequest,
+    current_admin: dict = Depends(get_current_admin),
     db: firestore.Client = Depends(get_db),
 ) -> MessageResponse:
     item_doc = db.collection("review_queue").document(item_id).get()
@@ -150,8 +152,17 @@ def approve_queue_item(
     item = model_from_doc(ReviewQueue, item_doc)
 
     try:
-        approve_item(db, item, is_breaking=body.is_breaking, notes=body.notes)
+        article = approve_item(db, item, is_breaking=body.is_breaking, notes=body.notes)
         clear_public_news_cache()
+        log_admin_action(
+            db,
+            actor=str(current_admin.get("username") or "admin"),
+            action="queue.approve",
+            target_type="article",
+            target_id=item.article_id,
+            target_title=article.title_en or article.raw_title,
+            details={"queue_id": item_id, "is_breaking": bool(body.is_breaking)},
+        )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     return MessageResponse(message=f"Item {item_id} approved and published.")
@@ -165,6 +176,7 @@ def approve_queue_item(
 def reject_queue_item(
     item_id: str,
     body: ReviewRequest,
+    current_admin: dict = Depends(get_current_admin),
     db: firestore.Client = Depends(get_db),
 ) -> MessageResponse:
     item_doc = db.collection("review_queue").document(item_id).get()
@@ -174,7 +186,16 @@ def reject_queue_item(
     item = model_from_doc(ReviewQueue, item_doc)
 
     try:
-        reject_item(db, item, notes=body.notes)
+        article = reject_item(db, item, notes=body.notes)
+        log_admin_action(
+            db,
+            actor=str(current_admin.get("username") or "admin"),
+            action="queue.reject",
+            target_type="article",
+            target_id=item.article_id,
+            target_title=article.title_en or article.raw_title,
+            details={"queue_id": item_id},
+        )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     return MessageResponse(message=f"Item {item_id} rejected.")
@@ -187,6 +208,7 @@ def reject_queue_item(
 )
 def bulk_approve_queue_items(
     body: BulkReviewRequest,
+    current_admin: dict = Depends(get_current_admin),
     db: firestore.Client = Depends(get_db),
 ) -> MessageResponse:
     approved_count = 0
@@ -199,8 +221,45 @@ def bulk_approve_queue_items(
 
     if approved_count:
         clear_public_news_cache()
+        log_admin_action(
+            db,
+            actor=str(current_admin.get("username") or "admin"),
+            action="queue.approve",
+            target_type="queue",
+            details={"bulk": True, "count": approved_count},
+        )
 
     return MessageResponse(message=f"{approved_count} items approved and published.")
+
+
+@router.post(
+    "/queue/bulk-reject",
+    response_model=MessageResponse,
+    summary="Bulk reject review items",
+)
+def bulk_reject_queue_items(
+    body: BulkReviewRequest,
+    current_admin: dict = Depends(get_current_admin),
+    db: firestore.Client = Depends(get_db),
+) -> MessageResponse:
+    rejected_count = 0
+    for article_id in body.article_ids:
+        docs = list(db.collection("review_queue").where(filter=firestore.FieldFilter("article_id", "==", article_id)).where(filter=firestore.FieldFilter("status", "==", ReviewStatus.PENDING.value)).limit(1).stream())
+        if docs:
+            item = model_from_doc(ReviewQueue, docs[0])
+            reject_item(db, item, notes=body.notes)
+            rejected_count += 1
+
+    if rejected_count:
+        log_admin_action(
+            db,
+            actor=str(current_admin.get("username") or "admin"),
+            action="queue.reject",
+            target_type="queue",
+            details={"bulk": True, "count": rejected_count},
+        )
+
+    return MessageResponse(message=f"{rejected_count} items rejected.")
 
 
 @router.post(
@@ -211,6 +270,7 @@ def bulk_approve_queue_items(
 )
 def trigger_pipeline(
     background_tasks: BackgroundTasks,
+    current_admin: dict = Depends(get_current_admin),
     db: firestore.Client = Depends(get_db),
 ) -> PipelineTriggerResponse:
     # Check if we are running in Mock Database Mode to return instantly.
@@ -243,6 +303,14 @@ def trigger_pipeline(
         )
 
     run = run_pipeline(db, triggered_by="api")
+    log_admin_action(
+        db,
+        actor=str(current_admin.get("username") or "admin"),
+        action="pipeline.trigger",
+        target_type="pipeline",
+        target_id=run.id,
+        details={"status": run.status},
+    )
     return PipelineTriggerResponse(
         run_id=run.id,
         message="Pipeline has been triggered synchronously (for testing/demo)",

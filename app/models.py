@@ -20,6 +20,7 @@ class ArticleStatus(str, Enum):
     PUBLISHED = "published"
     REJECTED = "rejected"
     FAILED = "failed"
+    DELETED = "deleted"
 
 
 class ReviewStatus(str, Enum):
@@ -81,17 +82,29 @@ class NewsArticle(BaseModel):
     original_language: str = "en"
     title_en: Optional[str] = None
     content_en: Optional[str] = None
+    summary_en: Optional[str] = None
+    title_kn: Optional[str] = None
+    summary_kn: Optional[str] = None
+    content_kn: Optional[str] = None
     
     summary: Optional[str] = None
     category: Optional[str] = None
     tags: List[str] = Field(default_factory=list)
     quality_score: float = 0.0
     priority: int = 4
+    is_pinned: bool = False
+    pinned_until: Optional[datetime] = None
+
+    source_name: Optional[str] = None
+    source_url: Optional[str] = None
     
     image_url: Optional[str] = None
     author: Optional[str] = None
     is_breaking: bool = False
     status: str = ArticleStatus.DRAFT.value
+    previous_status: Optional[str] = None
+    deleted_at: Optional[datetime] = None
+    deleted_by: Optional[str] = None
     error_message: Optional[str] = None
     
     slug: Optional[str] = None
@@ -128,4 +141,15 @@ class SchedulerLog(BaseModel):
     status: str
     message: Optional[str] = None
     scheduled_at: Optional[datetime] = None
+    created_at: datetime = Field(default_factory=_utcnow)
+
+
+class AdminAuditLog(BaseModel):
+    id: str = Field(default="")
+    actor: str
+    action: str
+    target_type: str
+    target_id: Optional[str] = None
+    target_title: Optional[str] = None
+    details: Dict[str, Any] = Field(default_factory=dict)
     created_at: datetime = Field(default_factory=_utcnow)

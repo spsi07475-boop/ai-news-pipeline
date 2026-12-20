@@ -44,7 +44,13 @@ def validate_admin_credentials(username: str, password: str) -> None:
         )
 
 
-def create_admin_session_token(username: str | None = None) -> tuple[str, int]:
+def create_admin_session_token(
+    username: str | None = None,
+    *,
+    user_id: str | None = None,
+    is_primary: bool = True,
+    role: str = "admin",
+) -> tuple[str, int]:
     secret = _session_secret()
     if not secret:
         raise HTTPException(
@@ -55,7 +61,9 @@ def create_admin_session_token(username: str | None = None) -> tuple[str, int]:
     expires_at = int(time.time()) + max(int(settings.admin_session_minutes), 1) * 60
     payload = {
         "sub": username or settings.admin_username,
-        "role": "admin",
+        "role": role,
+        "user_id": user_id or ("primary" if is_primary else None),
+        "is_primary": bool(is_primary),
         "exp": expires_at,
     }
     payload_b64 = _b64encode(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
@@ -63,10 +71,10 @@ def create_admin_session_token(username: str | None = None) -> tuple[str, int]:
     return f"{payload_b64}.{_b64encode(signature)}", expires_at
 
 
-def verify_admin_session_token(token: str) -> bool:
+def decode_admin_session_token(token: str) -> dict | None:
     secret = _session_secret()
     if not token or not secret or "." not in token:
-        return False
+        return None
 
     payload_b64, signature_b64 = token.rsplit(".", 1)
     expected = hmac.new(secret.encode("utf-8"), payload_b64.encode("ascii"), hashlib.sha256).digest()
@@ -75,37 +83,70 @@ def verify_admin_session_token(token: str) -> bool:
         provided = _b64decode(signature_b64)
         payload = json.loads(_b64decode(payload_b64))
     except Exception:
-        return False
+        return None
 
     if not hmac.compare_digest(provided, expected):
-        return False
+        return None
     if payload.get("role") != "admin":
-        return False
-    return int(payload.get("exp", 0)) > int(time.time())
+        return None
+    if int(payload.get("exp", 0)) <= int(time.time()):
+        return None
+    return payload
 
 
-def require_admin_api_key(
+def verify_admin_session_token(token: str) -> bool:
+    return decode_admin_session_token(token) is not None
+
+
+def get_current_admin(
     x_api_key: str | None = Header(default=None),
     authorization: str | None = Header(default=None),
-) -> None:
-    """Require API key auth for admin routes."""
-    # Production admin routes are always protected, even if an older Render
-    # environment still contains ADMIN_AUTH_REQUIRED=false.
+) -> dict:
+    """Resolve the currently authenticated admin identity (session token, API key, or local dev)."""
     if not settings.admin_auth_required and settings.app_env != "production":
-        return
+        return {
+            "username": settings.admin_username or "dev-admin",
+            "role": "admin",
+            "user_id": "primary",
+            "is_primary": True,
+            "auth_type": "dev",
+        }
 
     bearer_token = None
     if authorization and authorization.lower().startswith("bearer "):
         bearer_token = authorization[7:].strip()
 
     if settings.api_key and (x_api_key == settings.api_key or bearer_token == settings.api_key):
-        return
+        return {
+            "username": "api-key",
+            "role": "admin",
+            "user_id": "api-key",
+            "is_primary": True,
+            "auth_type": "api_key",
+        }
 
-    if bearer_token and verify_admin_session_token(bearer_token):
-        return
+    if bearer_token:
+        payload = decode_admin_session_token(bearer_token)
+        if payload:
+            is_primary = bool(payload.get("is_primary", payload.get("user_id") in (None, "primary")))
+            return {
+                "username": str(payload.get("sub") or settings.admin_username),
+                "role": str(payload.get("role") or "admin"),
+                "user_id": str(payload.get("user_id") or ("primary" if is_primary else "")),
+                "is_primary": is_primary,
+                "auth_type": "session",
+            }
 
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Invalid or missing admin API key.",
     )
+
+
+def require_admin_api_key(
+    x_api_key: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
+) -> None:
+    """Require API key or valid admin session auth for admin routes."""
+    get_current_admin(x_api_key=x_api_key, authorization=authorization)
 
