@@ -373,7 +373,9 @@ def _scheduler_listener(event):
 
 
 def _is_testing() -> bool:
-    return "pytest" in sys.modules or "unittest" in sys.modules
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return True
+    return "pytest" in sys.modules and settings.app_env != "production"
 
 
 def start_scheduler() -> None:
