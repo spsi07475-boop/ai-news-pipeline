@@ -24,19 +24,25 @@ from app.services.monitoring import (
     record_source_failure,
     record_source_success,
 )
+from app.services.translator import detect_language
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_FEEDS = [
     {
-        "name": "Udayavani",
-        "domain": "udayavani.com",
-        "feed_url": "https://www.udayavani.com/feed",
+        "name": "Prajavani",
+        "domain": "prajavani.net",
+        "feed_url": "https://www.prajavani.net/stories.rss",
     },
     {
         "name": "Suvarna News",
-        "domain": "newsable.asianetnews.com",
-        "feed_url": "https://newsable.asianetnews.com/rss",
+        "domain": "kannada.asianetnews.com",
+        "feed_url": "https://kannada.asianetnews.com/rss",
+    },
+    {
+        "name": "Udayavani",
+        "domain": "udayavani.com",
+        "feed_url": "https://www.udayavani.com/feed",
     },
     {
         "name": "The Hindu",
@@ -149,16 +155,18 @@ def _fetch_feed(source: NewsSource) -> tuple[list[dict], str | None]:
         if not url:
             continue
 
+        raw_title = (entry.get("title") or "Untitled").strip()
         raw_content = _extract_content(entry).strip()
         image_url = _extract_image(entry, raw_content)
+        detected_lang = "kn" if detect_language(f"{raw_title} {raw_content}") == "kn" else "en"
 
         articles.append(
             {
                 "source_id": source.id,
                 "original_url": url,
-                "raw_title": (entry.get("title") or "Untitled").strip(),
+                "raw_title": raw_title,
                 "raw_content": raw_content or None,
-                "raw_language": "en",
+                "raw_language": detected_lang,
                 "published_at": _parse_published(entry),
                 "image_url": image_url,
                 "author": entry.get("author"),

@@ -26,6 +26,7 @@ from app.services.collector import DEFAULT_FEEDS, _fetch_feed
 from app.services.categorizer import categorize_article
 from app.services.cleaner import clean_text
 from app.services.seo import detect_breaking
+from app.services.translator import detect_language
 from app.config import settings
 
 logger = logging.getLogger(__name__)
@@ -130,19 +131,23 @@ def _sort_key(article: NewsArticle, preferred_language: str | None = None):
     return (pinned_rank, lang_priority, effective_priority, -timestamp)
 
 
+def _has_kannada_script(text: str | None) -> bool:
+    return bool(text) and any("\u0c80" <= c <= "\u0cff" for c in text)
+
+
 def _language(article: NewsArticle) -> str:
-    return "kn" if str(article.original_language).lower().startswith("kn") else "en"
+    if str(article.original_language).lower().startswith("kn"):
+        return "kn"
+    if article.title_kn or _has_kannada_script(article.raw_title) or _has_kannada_script(article.raw_content):
+        return "kn"
+    return "en"
 
 
 def _matches_language(article: NewsArticle, language: str | None) -> bool:
     if language == "en":
         return article.title_en is not None
     if language == "kn":
-        return (
-            article.title_kn is not None
-            or _language(article) == "kn"
-            or article.title_en is not None
-        )
+        return article.title_kn is not None or _language(article) == "kn"
     return True
 
 
@@ -169,7 +174,7 @@ def _display_summary(article: NewsArticle, preferred_language: str | None = None
         if _language(article) == "kn":
             if article.summary:
                 return clean_text(article.summary, max_chars=1000)
-            text = clean_text(article.raw_content or "", max_chars=1000).strip()
+            text = clean_text(article.content_kn or article.raw_content or "", max_chars=1000).strip()
             return f"{text[:240].rstrip()}…" if len(text) > 240 else text
     if article.summary_en:
         return clean_text(article.summary_en, max_chars=1000)
@@ -255,22 +260,34 @@ def _live_feed_articles() -> tuple[list[NewsArticle], dict[str, NewsSource]]:
             summary = _plain_text(content)[:300]
             article_id = hashlib.sha1(str(raw.get("original_url") or title).encode("utf-8")).hexdigest()
             published_at = raw.get("published_at") or now
+            detected_lang = (
+                "kn"
+                if str(raw.get("raw_language") or "").lower().startswith("kn")
+                or detect_language(f"{title} {content}") == "kn"
+                else "en"
+            )
             categorised = categorize_article({
                 "raw_title": title,
-                "title_en": title,
+                "title_en": title if detected_lang == "en" else "",
                 "summary": summary,
                 "raw_content": content,
             })
             articles.append(NewsArticle(
                 id=article_id,
                 source_id=source.id,
+                source_name=source.name,
+                source_url=raw.get("original_url") or source.feed_url,
                 url_hash=article_id,
                 original_url=raw.get("original_url") or source.feed_url,
                 raw_title=title,
                 raw_content=content,
-                original_language="en",
-                title_en=title,
-                content_en=content,
+                original_language=detected_lang,
+                title_en=title if detected_lang == "en" else None,
+                content_en=content if detected_lang == "en" else None,
+                summary_en=summary if detected_lang == "en" else None,
+                title_kn=title if detected_lang == "kn" else None,
+                content_kn=content if detected_lang == "kn" else None,
+                summary_kn=summary if detected_lang == "kn" else None,
                 summary=summary,
                 category=categorised.get("category") or "General",
                 tags=categorised.get("tags") or [],
@@ -567,9 +584,12 @@ def search_news(
             data = doc.to_dict() or {}
             if (
                 q_lower in str(data.get("title_en", "")).lower() or
+                q_lower in str(data.get("title_kn", "")).lower() or
                 q_lower in str(data.get("raw_title", "")).lower() or
                 q_lower in str(data.get("content_en", "")).lower() or
+                q_lower in str(data.get("content_kn", "")).lower() or
                 q_lower in str(data.get("raw_content", "")).lower() or
+                q_lower in str(data.get("summary_kn", "")).lower() or
                 q_lower in str(data.get("summary", "")).lower()
             ):
                 article = model_from_doc(NewsArticle, doc)
@@ -600,6 +620,67 @@ def search_news(
     )
 
 
+def _to_detail(article: NewsArticle, source: NewsSource | None, language: str | None = None) -> NewsArticleDetail:
+    original_published_at = article.original_published_at
+    source_published_at = _source_published_at(article)
+    uploaded_at = _uploaded_at(article)
+
+    has_kn = bool(article.title_kn) or _language(article) == "kn"
+    show_kn = (language == "kn" and has_kn)
+    title = clean_text(
+        (
+            (article.title_kn or article.raw_title)
+            if show_kn
+            else (article.title_en or article.raw_title or article.title_kn)
+        ) or "Untitled",
+        max_chars=500,
+    )
+    content = clean_text(
+        (
+            (article.content_kn or article.raw_content)
+            if show_kn
+            else (article.content_en or article.raw_content or article.content_kn)
+        ) or "",
+        max_chars=50_000,
+    )
+    summary = _display_summary(article, language) or ""
+    source_name = (article.source_name or (source.name if source else "Unknown")).strip() or "Unknown"
+    source_url = article.source_url or article.original_url or ""
+
+    return NewsArticleDetail(
+        id=article.id,
+        slug=article.slug,
+        title=title,
+        content=content,
+        summary=summary,
+        category=article.category,
+        tags=article.tags or [],
+        image_url=article.image_url,
+        author=article.author,
+        is_breaking=article.is_breaking,
+        language="kn" if show_kn else "en",
+        source_name=source_name,
+        source_domain=source.domain if source else "unknown",
+        source_url=source_url,
+        original_url=article.original_url or source_url,
+        original_published_at=original_published_at,
+        published_at=source_published_at,
+        uploaded_at=uploaded_at,
+        meta_description=article.meta_description,
+        og_title=article.og_title,
+        og_description=article.og_description,
+        canonical_url=article.canonical_url,
+    )
+
+
+def _fallback_article_by_slug(slug: str, language: str | None) -> NewsArticleDetail | None:
+    articles, sources = _live_feed_articles()
+    for article in articles:
+        if article.slug == slug or article.id == slug:
+            return _to_detail(article, sources.get(article.source_id), language)
+    return None
+
+
 @router.get(
     "/article/{slug}",
     response_model=NewsArticleDetail,
@@ -625,63 +706,13 @@ def get_article_by_slug(
         if not _is_live_article(article):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="This article has moved to the archive.")
         sources = _get_sources_map(db)
-        source = sources.get(article.source_id)
-        original_published_at = article.original_published_at
-        source_published_at = _source_published_at(article)
-        uploaded_at = _uploaded_at(article)
-
-        has_kn = bool(article.title_kn) or _language(article) == "kn"
-        show_kn = (language == "kn" and has_kn)
-        title = clean_text(
-            (
-                (article.title_kn or article.raw_title)
-                if show_kn
-                else (article.title_en or article.raw_title or article.title_kn)
-            ) or "Untitled",
-            max_chars=500,
-        )
-        content = clean_text(
-            (
-                (article.content_kn or article.raw_content)
-                if show_kn
-                else (article.content_en or article.raw_content or article.content_kn)
-            ) or "",
-            max_chars=50_000,
-        )
-        summary = _display_summary(article, language) or ""
-        source_name = (article.source_name or (source.name if source else "Unknown")).strip() or "Unknown"
-        source_url = article.source_url or article.original_url or ""
-
-        return NewsArticleDetail(
-            id=article.id,
-            slug=article.slug,
-            title=title,
-            content=content,
-            summary=summary,
-            category=article.category,
-            tags=article.tags or [],
-            image_url=article.image_url,
-            author=article.author,
-            is_breaking=article.is_breaking,
-            language="kn" if show_kn else "en",
-            source_name=source_name,
-            source_domain=source.domain if source else "unknown",
-            source_url=source_url,
-            original_url=article.original_url or source_url,
-            original_published_at=original_published_at,
-            published_at=source_published_at,
-            uploaded_at=uploaded_at,
-            meta_description=article.meta_description,
-            og_title=article.og_title,
-            og_description=article.og_description,
-            canonical_url=article.canonical_url,
-        )
+        return _to_detail(article, sources.get(article.source_id), language)
 
     result = _with_public_cache(
         f"news:article:{slug}:{language or 'all'}",
         "get_article_by_slug",
         build,
-        lambda: None,
+        lambda: _fallback_article_by_slug(slug, language),
     )
     if result is None:
         raise HTTPException(
