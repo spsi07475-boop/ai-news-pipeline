@@ -115,8 +115,8 @@ STOPWORDS = {
 
 
 def tokenize(text: str) -> set[str]:
-    """Clean and tokenize text to a set of significant words, ignoring stopwords."""
-    words = re.findall(r"\b[a-z0-9]+\b", text.lower())
+    """Clean and tokenize English and Kannada text into significant words."""
+    words = re.findall(r"[a-z0-9\u0c80-\u0cff]+", (text or "").lower())
     return {w for w in words if w not in STOPWORDS and len(w) > 1}
 
 
@@ -127,6 +127,65 @@ def jaccard_similarity(set1: set[str], set2: set[str]) -> float:
     intersection = set1.intersection(set2)
     union = set1.union(set2)
     return len(intersection) / len(union)
+
+
+def _headlines_match(tokens1: set[str], tokens2: set[str], threshold: float) -> bool:
+    """Return True if two headline token sets represent the same story."""
+    if not tokens1 or not tokens2:
+        return False
+    if jaccard_similarity(tokens1, tokens2) >= threshold:
+        return True
+    overlap = len(tokens1.intersection(tokens2))
+    smaller = min(len(tokens1), len(tokens2))
+    # Catch cases where one site adds extra words/attribution to the same headline.
+    return smaller >= 4 and (overlap / smaller) >= 0.75
+
+
+def deduplicate_articles(articles: list, threshold: float | None = None) -> list:
+    """Remove exact duplicates and cross-source near-duplicate stories, preserving order."""
+    if not articles:
+        return []
+    if threshold is None:
+        threshold = settings.semantic_dedup_threshold
+
+    kept: list = []
+    seen_urls: set[str] = set()
+    seen_titles: set[str] = set()
+    seen_entries: list[tuple[str, set[str]]] = []
+
+    for article in articles:
+        orig_url = (getattr(article, "original_url", None) or "").strip()
+        norm_url = _normalize_url(orig_url) if orig_url else ""
+        if norm_url and norm_url in seen_urls:
+            continue
+
+        title = (
+            getattr(article, "title_en", None)
+            or getattr(article, "title_kn", None)
+            or getattr(article, "raw_title", None)
+            or ""
+        )
+        norm_title = _normalise_text_for_fp(title)
+        if norm_title and norm_title in seen_titles:
+            continue
+
+        source_id = str(getattr(article, "source_id", "") or "")
+        tokens = tokenize(title)
+        if tokens and any(
+            existing_source != source_id and _headlines_match(tokens, existing_tokens, threshold)
+            for existing_source, existing_tokens in seen_entries
+        ):
+            continue
+
+        if norm_url:
+            seen_urls.add(norm_url)
+        if norm_title:
+            seen_titles.add(norm_title)
+        if tokens:
+            seen_entries.append((source_id, tokens))
+        kept.append(article)
+
+    return kept
 
 
 def check_semantic_duplicate(
@@ -190,9 +249,7 @@ def check_semantic_duplicate(
                 continue
                 
             existing_tokens = tokenize(existing_title)
-            similarity = jaccard_similarity(new_tokens, existing_tokens)
-            
-            if similarity >= threshold:
+            if _headlines_match(new_tokens, existing_tokens, threshold):
                 return True, existing_title
                 
     except Exception as e:

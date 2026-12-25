@@ -29,6 +29,7 @@ from app.services.translator import detect_language
 logger = logging.getLogger(__name__)
 
 DEFAULT_FEEDS = [
+    # ── Kannada News ───────────────────────────────────────────────
     {
         "name": "Prajavani",
         "domain": "prajavani.net",
@@ -40,9 +41,56 @@ DEFAULT_FEEDS = [
         "feed_url": "https://kannada.asianetnews.com/rss",
     },
     {
+        "name": "TV9 Kannada",
+        "domain": "tv9kannada.com",
+        "feed_url": "https://tv9kannada.com/feed",
+    },
+    {
+        "name": "OneIndia Kannada",
+        "domain": "kannada.oneindia.com",
+        "feed_url": "https://kannada.oneindia.com/rss/feeds/kannada-news-fb.xml",
+    },
+    {
+        "name": "Public TV",
+        "domain": "publictv.in",
+        "feed_url": "https://publictv.in/feed/",
+    },
+    {
         "name": "Udayavani",
         "domain": "udayavani.com",
         "feed_url": "https://www.udayavani.com/feed",
+    },
+    # ── Mangaluru & Udupi Local (English) ──────────────────────────
+    {
+        "name": "The Hindu Mangaluru",
+        "domain": "thehindu.com",
+        "feed_url": "https://www.thehindu.com/news/cities/Mangalore/feeder/default.rss",
+    },
+    {
+        "name": "CoastalDigest",
+        "domain": "coastaldigest.com",
+        "feed_url": "https://www.coastaldigest.com/rss.xml",
+    },
+    {
+        "name": "NewsKarnataka",
+        "domain": "newskarnataka.com",
+        "feed_url": "https://newskarnataka.com/feed/",
+    },
+    {
+        "name": "Mangalorean",
+        "domain": "mangalorean.com",
+        "feed_url": "https://www.mangalorean.com/feed/",
+    },
+    # ── Karnataka & National (English) ─────────────────────────────
+    {
+        "name": "The Hindu Karnataka",
+        "domain": "thehindu.com",
+        "feed_url": "https://www.thehindu.com/news/national/karnataka/feeder/default.rss",
+    },
+    {
+        "name": "Deccan Herald",
+        "domain": "deccanherald.com",
+        "feed_url": "https://www.deccanherald.com/stories.rss",
     },
     {
         "name": "The Hindu",

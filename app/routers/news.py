@@ -25,6 +25,7 @@ from app.services.maintenance import article_news_datetime, live_news_cutoff
 from app.services.collector import DEFAULT_FEEDS, _fetch_feed
 from app.services.categorizer import categorize_article
 from app.services.cleaner import clean_text
+from app.services.dedup import deduplicate_articles
 from app.services.seo import detect_breaking
 from app.services.translator import detect_language
 from app.config import settings
@@ -162,9 +163,8 @@ def _visible_articles(docs, language: str | None) -> list[NewsArticle]:
     matched = [item for item in items if _matches_language(item, language)]
     
     live_matched = [item for item in matched if _is_live_article(item)]
-    if len(live_matched) < 10:
-        return matched
-    return live_matched
+    selected = matched if len(live_matched) < 10 else live_matched
+    return deduplicate_articles(selected)
 
 
 def _display_summary(article: NewsArticle, preferred_language: str | None = None) -> str | None:
@@ -303,6 +303,7 @@ def _live_feed_articles() -> tuple[list[NewsArticle], dict[str, NewsSource]]:
             ))
 
     articles.sort(key=lambda a: _sort_key(a, None))
+    articles = deduplicate_articles(articles)
     _live_feed_cache = (time(), articles, sources)
     return articles, sources
 
