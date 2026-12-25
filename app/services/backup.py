@@ -115,7 +115,16 @@ def archive_articles_to_github(articles: list[dict], *, cutoff: datetime) -> Opt
             sha = remote.get("sha")
             current_url = remote.get("html_url")
             try:
-                decoded = json.loads(base64.b64decode(remote.get("content", "")).decode("utf-8"))
+                raw_content = remote.get("content", "")
+                if raw_content:
+                    decoded_bytes = base64.b64decode(raw_content)
+                elif remote.get("download_url"):
+                    dl = _github_request("GET", remote["download_url"], headers=headers, timeout=30.0)
+                    dl.raise_for_status()
+                    decoded_bytes = dl.content
+                else:
+                    raise ValueError("Missing content and download_url")
+                decoded = json.loads(decoded_bytes.decode("utf-8"))
                 existing = decoded.get("news_articles", [])
             except (ValueError, UnicodeDecodeError):
                 raise RuntimeError(f"Existing archive {path} is invalid; refusing to overwrite it.")

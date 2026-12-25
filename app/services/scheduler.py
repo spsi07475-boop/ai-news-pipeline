@@ -211,6 +211,37 @@ def _pipeline_catchup_due(db: firestore.Client) -> bool:
     return True
 
 
+def _job_catchup_due(db: firestore.Client, job_id: str, due_after: timedelta) -> bool:
+    """Return True when a periodic job has no successful run within due_after."""
+    now = _utcnow()
+    try:
+        docs = query_to_list_with_timeout(
+            db.collection("scheduler_logs")
+            .order_by("created_at", direction=firestore.Query.DESCENDING)
+            .limit(100)
+        )
+    except Exception as exc:
+        logger.warning("Could not inspect scheduler logs for %s catch-up: %s", job_id, exc)
+        return False
+
+    for doc in docs:
+        data = doc.to_dict() or {}
+        if data.get("job_id") != job_id:
+            continue
+        status = data.get("status")
+        created_at = _aware(data.get("created_at"))
+        if status == "success" and created_at:
+            return now - created_at >= due_after
+
+    return True
+
+
+def _has_backup_provider() -> bool:
+    has_drive_backup = bool(settings.google_drive_folder_id and settings.google_drive_credentials_json)
+    has_github_backup = bool(settings.github_backup_repo and settings.github_backup_token)
+    return has_drive_backup or has_github_backup
+
+
 def _schedule_startup_catchup() -> None:
     if _is_testing() or not _database_ready_for_job("news_pipeline_startup_check"):
         return
@@ -218,25 +249,63 @@ def _schedule_startup_catchup() -> None:
     db = get_firestore_client()
     _recover_stale_pipeline_runs(db)
 
-    if not _pipeline_catchup_due(db):
-        return
+    now = _utcnow()
+    if _pipeline_catchup_due(db):
+        run_date = now + timedelta(seconds=15)
+        scheduler.add_job(
+            _scheduled_pipeline,
+            trigger="date",
+            run_date=run_date,
+            id="news_pipeline_startup_catchup",
+            replace_existing=True,
+            misfire_grace_time=300,
+        )
+        _log_scheduler_event(
+            "news_pipeline_startup_catchup",
+            "scheduled",
+            "Scheduled one startup catch-up pipeline run after service restart.",
+            run_date,
+        )
+        logger.warning("Startup catch-up pipeline run scheduled for %s.", run_date.isoformat())
 
-    run_date = _utcnow() + timedelta(seconds=15)
-    scheduler.add_job(
-        _scheduled_pipeline,
-        trigger="date",
-        run_date=run_date,
-        id="news_pipeline_startup_catchup",
-        replace_existing=True,
-        misfire_grace_time=300,
-    )
-    _log_scheduler_event(
-        "news_pipeline_startup_catchup",
-        "scheduled",
-        "Scheduled one startup catch-up pipeline run after service restart.",
-        run_date,
-    )
-    logger.warning("Startup catch-up pipeline run scheduled for %s.", run_date.isoformat())
+    # Periodic 24h interval timers reset on every restart/redeploy, so catch up
+    # overdue archive cleanup and backup jobs whenever the last success is >=24h old.
+    daily_due = timedelta(hours=24)
+    if _job_catchup_due(db, "database_cleanup", daily_due):
+        cleanup_run_date = now + timedelta(seconds=45)
+        scheduler.add_job(
+            _scheduled_cleanup,
+            trigger="date",
+            run_date=cleanup_run_date,
+            id="database_cleanup_startup_catchup",
+            replace_existing=True,
+            misfire_grace_time=300,
+        )
+        _log_scheduler_event(
+            "database_cleanup_startup_catchup",
+            "scheduled",
+            "Scheduled startup catch-up archive & cleanup job (>=24h since last success).",
+            cleanup_run_date,
+        )
+        logger.warning("Startup catch-up cleanup/archive scheduled for %s.", cleanup_run_date.isoformat())
+
+    if _has_backup_provider() and _job_catchup_due(db, "database_backup", daily_due):
+        backup_run_date = now + timedelta(seconds=75)
+        scheduler.add_job(
+            _scheduled_backup,
+            trigger="date",
+            run_date=backup_run_date,
+            id="database_backup_startup_catchup",
+            replace_existing=True,
+            misfire_grace_time=300,
+        )
+        _log_scheduler_event(
+            "database_backup_startup_catchup",
+            "scheduled",
+            "Scheduled startup catch-up backup job (>=24h since last success).",
+            backup_run_date,
+        )
+        logger.warning("Startup catch-up backup scheduled for %s.", backup_run_date.isoformat())
 
 
 def _scheduled_pipeline() -> None:
