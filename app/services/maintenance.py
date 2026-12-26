@@ -56,16 +56,23 @@ def article_news_datetime(data: dict[str, Any]) -> datetime | None:
     return None
 
 
+ARCHIVE_BATCH_LIMIT = 500
+CLEANUP_BATCH_LIMIT = 500
+
+
 def archive_old_published_articles(
     db: firestore.Client,
     *,
     now: datetime | None = None,
+    batch_limit: int = ARCHIVE_BATCH_LIMIT,
 ) -> dict[str, Any]:
     """Archive older published news to GitHub, then delete it from the live database."""
     cutoff = live_news_cutoff(now)
     old_docs: list[tuple[Any, dict[str, Any]]] = []
-    query = db.collection("news_articles").where(
-        filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)
+    query = (
+        db.collection("news_articles")
+        .where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value))
+        .limit(batch_limit)
     )
     for doc in query.stream():
         data = doc.to_dict() or {}
@@ -116,8 +123,13 @@ def cleanup_old_records(
         "unpublished_articles_deleted": 0,
     }
 
-    # Delete unpublished articles
-    articles = list(db.collection("news_articles").where(filter=firestore.FieldFilter("created_at", "<", article_cutoff)).stream())
+    # Delete unpublished articles (bounded per run to protect free-tier read quota)
+    articles = list(
+        db.collection("news_articles")
+        .where(filter=firestore.FieldFilter("created_at", "<", article_cutoff))
+        .limit(CLEANUP_BATCH_LIMIT)
+        .stream()
+    )
     stale_article_ids = []
     for doc in articles:
         data = doc.to_dict() or {}
@@ -126,8 +138,8 @@ def cleanup_old_records(
             doc.reference.delete()
             stats["unpublished_articles_deleted"] += 1
 
-    # Delete review queue items
-    reviews = list(db.collection("review_queue").stream())
+    # Delete review queue items (bounded per run to avoid full-collection scan)
+    reviews = list(db.collection("review_queue").limit(CLEANUP_BATCH_LIMIT).stream())
     for doc in reviews:
         data = doc.to_dict() or {}
         created_at = data.get("created_at")
@@ -141,8 +153,13 @@ def cleanup_old_records(
             doc.reference.delete()
             stats["review_queue_deleted"] += 1
 
-    # Delete pipeline runs
-    runs = list(db.collection("pipeline_runs").where(filter=firestore.FieldFilter("started_at", "<", pipeline_cutoff)).stream())
+    # Delete pipeline runs (bounded per run)
+    runs = list(
+        db.collection("pipeline_runs")
+        .where(filter=firestore.FieldFilter("started_at", "<", pipeline_cutoff))
+        .limit(CLEANUP_BATCH_LIMIT)
+        .stream()
+    )
     for doc in runs:
         doc.reference.delete()
         stats["pipeline_runs_deleted"] += 1

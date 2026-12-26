@@ -160,19 +160,23 @@ def archive_articles_to_github(articles: list[dict], *, cutoff: datetime) -> Opt
     return last_url
 
 
-def build_firestore_backup_payload() -> dict:
-    """Create a JSON-serializable Firestore backup payload."""
+BACKUP_MAX_DOCS_PER_COLLECTION = 2000
+
+
+def build_firestore_backup_payload(max_docs_per_collection: int = BACKUP_MAX_DOCS_PER_COLLECTION) -> dict:
+    """Create a bounded JSON-serializable Firestore backup payload."""
     db = get_firestore_client()
     backup_data = {
         "_metadata": {
             "created_at": datetime.now(timezone.utc).isoformat(),
             "source": settings.app_name,
             "collections": BACKUP_COLLECTIONS,
+            "max_docs_per_collection": max_docs_per_collection,
         }
     }
 
     for col_name in BACKUP_COLLECTIONS:
-        docs = list(db.collection(col_name).stream())
+        docs = list(db.collection(col_name).limit(max_docs_per_collection).stream())
         backup_data[col_name] = [
             {
                 "id": doc.id,
