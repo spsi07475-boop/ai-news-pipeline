@@ -81,6 +81,7 @@ def content_already_seen(
     docs = list(db.collection("news_articles")
                 .where(filter=firestore.FieldFilter("content_fingerprint", "==", fingerprint))
                 .where(filter=firestore.FieldFilter("status", "in", [ArticleStatus.DRAFT.value, ArticleStatus.PENDING_REVIEW.value, ArticleStatus.PUBLISHED.value]))
+                .limit(2 if exclude_article_id is not None else 1)
                 .stream())
     
     for doc in docs:

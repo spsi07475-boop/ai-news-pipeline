@@ -67,7 +67,7 @@ class Settings(BaseSettings):
     max_articles_per_source: int = 20
     max_articles_per_run: int = 30
     semantic_dedup_threshold: float = 0.35
-    public_news_cache_ttl_seconds: int = 900
+    public_news_cache_ttl_seconds: int = 1800
     public_news_stale_cache_seconds: int = 604800
     public_news_cache_path: str = "/tmp/ai_news_public_cache.json"
     public_news_window_days: int = 3

@@ -325,7 +325,7 @@ def run_pipeline(db: firestore.Client, triggered_by: str = "scheduler") -> Pipel
                     query = (
                         db.collection("news_articles")
                         .where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value))
-                        .limit(100)
+                        .limit(60)
                     )
                     recent_published = [doc.to_dict() for doc in query.stream()]
                 except Exception as e:

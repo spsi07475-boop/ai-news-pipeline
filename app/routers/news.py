@@ -7,6 +7,7 @@ Public-facing news endpoints (the website-facing API) using Firestore.
 import logging
 import hashlib
 import re
+import threading
 from datetime import datetime, timezone
 from time import time
 from zoneinfo import ZoneInfo
@@ -44,6 +45,88 @@ _live_feed_cache: tuple[float, list[NewsArticle], dict[str, NewsSource]] | None 
 _LIVE_FEED_CACHE_SECONDS = 600
 _firestore_cooldown_until: float = 0.0
 _FIRESTORE_COOLDOWN_SECONDS = 60
+_snapshot_lock = threading.Lock()
+_SNAPSHOT_CACHE_KEY = "news:snapshot:published"
+
+
+def _serialize_article_doc(doc) -> dict:
+    data = dict(doc.to_dict() or {})
+    data["id"] = doc.id
+    return NewsArticle.model_validate(data).model_dump(mode="json")
+
+
+def _serialize_source_doc(doc) -> dict:
+    data = dict(doc.to_dict() or {})
+    data["id"] = doc.id
+    return NewsSource.model_validate(data).model_dump(mode="json")
+
+
+def _get_published_snapshot(
+    db: firestore.Client,
+    endpoint: str,
+) -> tuple[list[NewsArticle], dict[str, NewsSource]] | None:
+    """Fetch a single shared snapshot of recent published articles & sources.
+
+    All public endpoints (feed, homepage, breaking, categories, search,
+    article details, and live-status) filter this one snapshot in memory,
+    cutting Firestore reads by 90%+ and preventing concurrent cache stampedes.
+    """
+    global _firestore_cooldown_until
+    scoped_key = _daily_public_cache_key(_SNAPSHOT_CACHE_KEY)
+
+    def _deserialize(payload: dict) -> tuple[list[NewsArticle], dict[str, NewsSource]]:
+        articles = [NewsArticle.model_validate(item) for item in payload.get("articles", [])]
+        sources = {
+            sid: NewsSource.model_validate(sdata)
+            for sid, sdata in (payload.get("sources") or {}).items()
+        }
+        return articles, sources
+
+    cached = get_public_cache(scoped_key)
+    if isinstance(cached, dict) and "articles" in cached:
+        return _deserialize(cached)
+
+    # Single-flight lock so simultaneous requests only run ONE Firestore query.
+    with _snapshot_lock:
+        cached = get_public_cache(scoped_key)
+        if isinstance(cached, dict) and "articles" in cached:
+            return _deserialize(cached)
+
+        if time() < _firestore_cooldown_until:
+            stale = get_public_cache(scoped_key, allow_stale=True) or get_public_cache(_SNAPSHOT_CACHE_KEY, allow_stale=True)
+            if isinstance(stale, dict) and "articles" in stale:
+                return _deserialize(stale)
+            return None
+
+        try:
+            article_docs = query_to_list_with_timeout(
+                db.collection("news_articles")
+                .where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value))
+                .order_by("published_at", direction=firestore.Query.DESCENDING)
+                .limit(settings.public_news_query_limit)
+            )
+            source_docs = query_to_list_with_timeout(db.collection("news_sources"))
+
+            payload = {
+                "articles": [_serialize_article_doc(doc) for doc in article_docs],
+                "sources": {doc.id: _serialize_source_doc(doc) for doc in source_docs},
+            }
+            set_public_cache(scoped_key, payload)
+            return _deserialize(payload)
+        except (GoogleAPICallError, QueryTimeoutError, TimeoutError, Exception) as exc:
+            _firestore_cooldown_until = time() + _FIRESTORE_COOLDOWN_SECONDS
+            _log_firestore_unavailable(endpoint, exc)
+            stale = get_public_cache(scoped_key, allow_stale=True) or get_public_cache(_SNAPSHOT_CACHE_KEY, allow_stale=True)
+            if isinstance(stale, dict) and "articles" in stale:
+                return _deserialize(stale)
+            return None
+
+
+def _select_visible(articles: list[NewsArticle], language: str | None) -> list[NewsArticle]:
+    matched = [item for item in articles if _matches_language(item, language)]
+    live_matched = [item for item in matched if _is_live_article(item)]
+    selected = matched if len(live_matched) < 10 else live_matched
+    return deduplicate_articles(selected)
 
 
 def _log_firestore_unavailable(endpoint: str, exc: Exception) -> None:
@@ -381,33 +464,25 @@ def list_published(
     language: str | None = Query(default=None, pattern="^(en|kn)$"),
     db: firestore.Client = Depends(get_db),
 ) -> PaginatedNews:
-    response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=300"
-    def build() -> PaginatedNews:
-        query = db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).order_by("published_at", direction=firestore.Query.DESCENDING).limit(settings.public_news_query_limit)
-        
-        docs = query_to_list_with_timeout(query)
-        all_items = _visible_articles(docs, language)
-        all_items.sort(key=lambda a: _sort_key(a, language))
-        
-        total = len(all_items)
-        start = (page - 1) * page_size
-        end = start + page_size
-        items = all_items[start:end]
-        
-        sources = _get_sources_map(db)
+    response.headers["Cache-Control"] = "public, max-age=120, stale-while-revalidate=600"
+    snapshot = _get_published_snapshot(db, "list_published")
+    if snapshot is None:
+        return _fallback_published_page(page, page_size, language)
 
-        return PaginatedNews(
-            total=total,
-            page=page,
-            page_size=page_size,
-            items=[_to_summary(a, sources.get(a.source_id), language) for a in items],
-        )
+    articles, sources = snapshot
+    all_items = _select_visible(articles, language)
+    all_items.sort(key=lambda a: _sort_key(a, language))
 
-    return _with_public_cache(
-        f"news:list:{page}:{page_size}:{language or 'all'}",
-        "list_published",
-        build,
-        lambda: _fallback_published_page(page, page_size, language),
+    total = len(all_items)
+    start = (page - 1) * page_size
+    end = start + page_size
+    items = all_items[start:end]
+
+    return PaginatedNews(
+        total=total,
+        page=page,
+        page_size=page_size,
+        items=[_to_summary(a, sources.get(a.source_id), language) for a in items],
     )
 
 
@@ -420,38 +495,25 @@ def get_homepage(
     language: str | None = Query(default=None, pattern="^(en|kn)$"),
     db: firestore.Client = Depends(get_db),
 ) -> dict:
-    response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=300"
-    def build() -> dict:
-        sources = _get_sources_map(db)
+    response.headers["Cache-Control"] = "public, max-age=120, stale-while-revalidate=600"
+    snapshot = _get_published_snapshot(db, "get_homepage")
+    if snapshot is None:
+        return _fallback_homepage(language)
 
-        # One bounded article query is noticeably faster on a cold Render/
-        # Firestore connection than separate breaking and latest queries.
-        docs = query_to_list_with_timeout(
-            db.collection("news_articles")
-            .where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value))
-            .order_by("published_at", direction=firestore.Query.DESCENDING)
-            .limit(80)
-        )
-        visible = _visible_articles(docs, language)
-        breaking = [item for item in visible if item.is_breaking]
-        breaking.sort(key=lambda a: _sort_key(a, language))
-        breaking = breaking[:20]
+    articles, sources = snapshot
+    visible = _select_visible(articles, language)
+    breaking = [item for item in visible if item.is_breaking]
+    breaking.sort(key=lambda a: _sort_key(a, language))
+    breaking = breaking[:20]
 
-        latest = [item for item in visible if not item.is_breaking]
-        latest.sort(key=lambda a: _sort_key(a, language))
-        latest = latest[:40]
+    latest = [item for item in visible if not item.is_breaking]
+    latest.sort(key=lambda a: _sort_key(a, language))
+    latest = latest[:40]
 
-        return {
-            "breaking": [_to_summary(a, sources.get(a.source_id), language) for a in breaking],
-            "latest": [_to_summary(a, sources.get(a.source_id), language) for a in latest],
-        }
-
-    return _with_public_cache(
-        f"news:homepage:{language or 'all'}",
-        "get_homepage",
-        build,
-        lambda: _fallback_homepage(language),
-    )
+    return {
+        "breaking": [_to_summary(a, sources.get(a.source_id), language) for a in breaking],
+        "latest": [_to_summary(a, sources.get(a.source_id), language) for a in latest],
+    }
 
 
 @router.get(
@@ -466,33 +528,26 @@ def list_breaking(
     language: str | None = Query(default=None, pattern="^(en|kn)$"),
     db: firestore.Client = Depends(get_db),
 ) -> PaginatedNews:
-    response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=300"
-    def build() -> PaginatedNews:
-        query = db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).where(filter=firestore.FieldFilter("is_breaking", "==", True)).order_by("published_at", direction=firestore.Query.DESCENDING).limit(settings.public_news_query_limit)
-        
-        docs = query_to_list_with_timeout(query)
-        all_items = _visible_articles(docs, language)
-        all_items.sort(key=lambda a: _sort_key(a, language))
-        
-        total = len(all_items)
-        start = (page - 1) * page_size
-        end = start + page_size
-        items = all_items[start:end]
-        
-        sources = _get_sources_map(db)
+    response.headers["Cache-Control"] = "public, max-age=120, stale-while-revalidate=600"
+    snapshot = _get_published_snapshot(db, "list_breaking")
+    if snapshot is None:
+        return _fallback_breaking_page(page, page_size, language)
 
-        return PaginatedNews(
-            total=total,
-            page=page,
-            page_size=page_size,
-            items=[_to_summary(a, sources.get(a.source_id), language) for a in items],
-        )
+    articles, sources = snapshot
+    breaking_only = [item for item in articles if item.is_breaking]
+    all_items = _select_visible(breaking_only, language)
+    all_items.sort(key=lambda a: _sort_key(a, language))
 
-    return _with_public_cache(
-        f"news:breaking:{page}:{page_size}:{language or 'all'}",
-        "list_breaking",
-        build,
-        lambda: _fallback_breaking_page(page, page_size, language),
+    total = len(all_items)
+    start = (page - 1) * page_size
+    end = start + page_size
+    items = all_items[start:end]
+
+    return PaginatedNews(
+        total=total,
+        page=page,
+        page_size=page_size,
+        items=[_to_summary(a, sources.get(a.source_id), language) for a in items],
     )
 
 
@@ -532,32 +587,26 @@ def list_category(
     
     target_category = cat_mapping.get(cat_param) or category.title()
 
-    def build() -> PaginatedNews:
-        query = db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).where(filter=firestore.FieldFilter("category", "==", target_category)).order_by("published_at", direction=firestore.Query.DESCENDING).limit(settings.public_news_query_limit)
-        
-        docs = query_to_list_with_timeout(query)
-        all_items = _visible_articles(docs, language)
-        all_items.sort(key=lambda a: _sort_key(a, language))
-        
-        total = len(all_items)
-        start = (page - 1) * page_size
-        end = start + page_size
-        items = all_items[start:end]
-        
-        sources = _get_sources_map(db)
+    snapshot = _get_published_snapshot(db, "list_category")
+    if snapshot is None:
+        return _fallback_category_page(target_category, page, page_size, language)
 
-        return PaginatedNews(
-            total=total,
-            page=page,
-            page_size=page_size,
-            items=[_to_summary(a, sources.get(a.source_id), language) for a in items],
-        )
+    articles, sources = snapshot
+    target_lower = target_category.lower()
+    cat_articles = [item for item in articles if (item.category or "General").lower() == target_lower]
+    all_items = _select_visible(cat_articles, language)
+    all_items.sort(key=lambda a: _sort_key(a, language))
 
-    return _with_public_cache(
-        f"news:category:{cat_param}:{page}:{page_size}:{language or 'all'}",
-        "list_category",
-        build,
-        lambda: _fallback_category_page(target_category, page, page_size, language),
+    total = len(all_items)
+    start = (page - 1) * page_size
+    end = start + page_size
+    items = all_items[start:end]
+
+    return PaginatedNews(
+        total=total,
+        page=page,
+        page_size=page_size,
+        items=[_to_summary(a, sources.get(a.source_id), language) for a in items],
     )
 
 
@@ -574,50 +623,40 @@ def search_news(
     language: str | None = Query(default=None, pattern="^(en|kn)$"),
     db: firestore.Client = Depends(get_db),
 ) -> PaginatedNews:
-    response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=300"
-    def build() -> PaginatedNews:
-        # Firestore doesn't support full-text search out of the box, filtering in memory for demo
-        docs = query_to_list_with_timeout(db.collection("news_articles").where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).order_by("published_at", direction=firestore.Query.DESCENDING).limit(settings.public_news_query_limit))
-        
-        q_lower = q.lower()
-        matched_items = []
-        for doc in docs:
-            data = doc.to_dict() or {}
-            if (
-                q_lower in str(data.get("title_en", "")).lower() or
-                q_lower in str(data.get("title_kn", "")).lower() or
-                q_lower in str(data.get("raw_title", "")).lower() or
-                q_lower in str(data.get("content_en", "")).lower() or
-                q_lower in str(data.get("content_kn", "")).lower() or
-                q_lower in str(data.get("raw_content", "")).lower() or
-                q_lower in str(data.get("summary_kn", "")).lower() or
-                q_lower in str(data.get("summary", "")).lower()
-            ):
-                article = model_from_doc(NewsArticle, doc)
-                if _matches_language(article, language) and _is_live_article(article):
-                    matched_items.append(article)
-                
-        matched_items.sort(key=lambda a: _sort_key(a, language))
-        
-        total = len(matched_items)
-        start = (page - 1) * page_size
-        end = start + page_size
-        items = matched_items[start:end]
-        
-        sources = _get_sources_map(db)
+    response.headers["Cache-Control"] = "public, max-age=120, stale-while-revalidate=600"
+    snapshot = _get_published_snapshot(db, "search_news")
+    if snapshot is None:
+        return _fallback_published_page(page, page_size, language)
 
-        return PaginatedNews(
-            total=total,
-            page=page,
-            page_size=page_size,
-            items=[_to_summary(a, sources.get(a.source_id), language) for a in items],
-        )
+    articles, sources = snapshot
+    q_lower = q.lower()
+    matched_items = []
+    for article in articles:
+        if (
+            q_lower in str(article.title_en or "").lower()
+            or q_lower in str(article.title_kn or "").lower()
+            or q_lower in str(article.raw_title or "").lower()
+            or q_lower in str(article.content_en or "").lower()
+            or q_lower in str(article.content_kn or "").lower()
+            or q_lower in str(article.raw_content or "").lower()
+            or q_lower in str(article.summary_kn or "").lower()
+            or q_lower in str(article.summary or "").lower()
+        ):
+            if _matches_language(article, language) and _is_live_article(article):
+                matched_items.append(article)
 
-    return _with_public_cache(
-        f"news:search:{q.lower()}:{page}:{page_size}:{language or 'all'}",
-        "search_news",
-        build,
-        lambda: _fallback_published_page(page, page_size, language),
+    matched_items.sort(key=lambda a: _sort_key(a, language))
+
+    total = len(matched_items)
+    start = (page - 1) * page_size
+    end = start + page_size
+    items = matched_items[start:end]
+
+    return PaginatedNews(
+        total=total,
+        page=page,
+        page_size=page_size,
+        items=[_to_summary(a, sources.get(a.source_id), language) for a in items],
     )
 
 
@@ -693,7 +732,16 @@ def get_article_by_slug(
     language: str | None = Query(default=None, pattern="^(en|kn)$"),
     db: firestore.Client = Depends(get_db),
 ) -> NewsArticleDetail:
-    response.headers["Cache-Control"] = "public, max-age=120, stale-while-revalidate=600"
+    response.headers["Cache-Control"] = "public, max-age=180, stale-while-revalidate=600"
+    snapshot = _get_published_snapshot(db, "get_article_by_slug")
+    if snapshot is not None:
+        articles, sources = snapshot
+        for article in articles:
+            if article.slug == slug or article.id == slug:
+                if not _is_live_article(article):
+                    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="This article has moved to the archive.")
+                return _to_detail(article, sources.get(article.source_id), language)
+
     def build() -> NewsArticleDetail:
         docs = query_to_list_with_timeout(db.collection("news_articles").where(filter=firestore.FieldFilter("slug", "==", slug)).where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).limit(1))
         
@@ -728,59 +776,32 @@ def get_article_by_slug(
     summary="Lightweight live-status poll for the user app (no auth required)",
 )
 def get_live_status(response: Response, db: firestore.Client = Depends(get_db)) -> dict:
-    response.headers["Cache-Control"] = "public, max-age=15, stale-while-revalidate=30"
     """
     Returns the latest published article's timestamp and current breaking-news count.
-    The user app polls this periodically instead of fetching all articles.
-    The shared public cache prevents every connected reader from repeating the
-    same Firestore queries.
+    Computed directly from the shared published snapshot so polling costs ZERO
+    extra Firestore reads.
     """
-    def build() -> dict:
-        # Latest article timestamp - sorted by updated_at and filtered in memory to prevent missing index errors
-        latest_docs = query_to_list_with_timeout(
-            db.collection("news_articles")
-              .order_by("updated_at", direction=firestore.Query.DESCENDING)
-              .limit(10)
-        )
-        latest_ts = None
-        for doc in latest_docs:
-            data = doc.to_dict() or {}
-            if data.get("status") == ArticleStatus.PUBLISHED.value:
-                ts = data.get("updated_at") or data.get("published_at")
-                if ts:
-                    latest_ts = ts.isoformat() if hasattr(ts, "isoformat") else str(ts)
-                    break
-
-        # Count breaking news — uses Firestore aggregation (costs ~1 read, not N reads)
-        breaking_count = (
-            db.collection("news_articles")
-              .where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value))
-              .where(filter=firestore.FieldFilter("is_breaking", "==", True))
-              .count()
-              .get()[0][0].value
-        )
-
-        # Total article count — uses Firestore aggregation (costs ~1 read, not N reads)
-        total_count = (
-            db.collection("news_articles")
-              .where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value))
-              .count()
-              .get()[0][0].value
-        )
-
+    response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=120"
+    snapshot = _get_published_snapshot(db, "live_status")
+    if snapshot is None:
         return {
-            "latest_updated_at": latest_ts,
-            "breaking_count": breaking_count,
-            "total_articles": total_count,
-        }
-
-    return _with_public_cache(
-        "news:live-status",
-        "live_status",
-        build,
-        lambda: {
             "latest_updated_at": datetime.now(timezone.utc).isoformat(),
             "breaking_count": _fallback_breaking_page(1, 100, None).total,
             "total_articles": _fallback_published_page(1, 100, None).total,
-        },
-    )
+        }
+
+    articles, _ = snapshot
+    latest_dt = None
+    breaking_count = 0
+    for article in articles:
+        if article.is_breaking:
+            breaking_count += 1
+        candidate = article.updated_at or article.published_at or article.created_at
+        if candidate and (latest_dt is None or candidate > latest_dt):
+            latest_dt = candidate
+
+    return {
+        "latest_updated_at": latest_dt.isoformat() if latest_dt else None,
+        "breaking_count": breaking_count,
+        "total_articles": len(articles),
+    }

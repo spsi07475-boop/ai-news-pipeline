@@ -218,7 +218,7 @@ def _job_catchup_due(db: firestore.Client, job_id: str, due_after: timedelta) ->
         docs = query_to_list_with_timeout(
             db.collection("scheduler_logs")
             .order_by("created_at", direction=firestore.Query.DESCENDING)
-            .limit(100)
+            .limit(50)
         )
     except Exception as exc:
         logger.warning("Could not inspect scheduler logs for %s catch-up: %s", job_id, exc)
