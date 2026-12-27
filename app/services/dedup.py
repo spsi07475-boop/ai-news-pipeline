@@ -259,13 +259,28 @@ def check_semantic_duplicate(
     return False, None
 
 
+_SEEN_KEYS_MEMORY_LIMIT = 5000
+_known_seen_keys: set[str] = set()
+
+
+def clear_seen_keys_cache() -> None:
+    """Clear the in-memory confirmed-seen dedup keys cache (useful in tests)."""
+    _known_seen_keys.clear()
+
+
+def _remember_seen_keys(keys: set[str]) -> None:
+    if len(_known_seen_keys) >= _SEEN_KEYS_MEMORY_LIMIT:
+        _known_seen_keys.clear()
+    _known_seen_keys.update(keys)
+
+
 def batch_check_seen_articles(db: firestore.Client, raw_articles: list[dict]) -> set[str]:
     """
     Given a list of raw articles to process, checks Firestore in batches of 30
-    and returns a set of dedup_keys/url_hashes that already exist in the database.
-    This reduces Firestore read units by 95%+.
+    (skipping keys already confirmed seen in memory) and returns a set of
+    dedup_keys/url_hashes that already exist in the database.
     """
-    seen_keys = set()
+    seen_keys: set[str] = set()
     if not raw_articles:
         return seen_keys
         
@@ -277,39 +292,60 @@ def batch_check_seen_articles(db: firestore.Client, raw_articles: list[dict]) ->
             keys.append(k)
             
     # Remove duplicates in our local candidate list
-    keys = list(set(keys))
-    if not keys:
+    unique_keys = list(set(keys))
+    if not unique_keys:
+        return seen_keys
+
+    # Skip Firestore reads for keys already confirmed to exist in this process.
+    keys_to_query = []
+    for k in unique_keys:
+        if k in _known_seen_keys:
+            seen_keys.add(k)
+        else:
+            keys_to_query.append(k)
+
+    if not keys_to_query:
         return seen_keys
         
     # Firestore 'in' query supports up to 30 elements per query.
     # We chunk keys into groups of 30.
     chunk_size = 30
     articles_ref = db.collection("news_articles")
+    newly_confirmed: set[str] = set()
     
-    for i in range(0, len(keys), chunk_size):
-        chunk = keys[i : i + chunk_size]
+    for i in range(0, len(keys_to_query), chunk_size):
+        chunk = keys_to_query[i : i + chunk_size]
         try:
             # Query 1: check if dedup_key is in the chunk
             docs = articles_ref.where(filter=firestore.FieldFilter("dedup_key", "in", chunk)).stream()
             for doc in docs:
                 data = doc.to_dict()
                 if data:
-                    if "dedup_key" in data:
+                    if "dedup_key" in data and data["dedup_key"]:
                         seen_keys.add(data["dedup_key"])
-                    if "url_hash" in data:
+                        newly_confirmed.add(data["dedup_key"])
+                    if "url_hash" in data and data["url_hash"]:
                         seen_keys.add(data["url_hash"])
+                        newly_confirmed.add(data["url_hash"])
                         
-            # Query 2: check if url_hash is in the chunk
-            docs_url = articles_ref.where(filter=firestore.FieldFilter("url_hash", "in", chunk)).stream()
-            for doc in docs_url:
-                data = doc.to_dict()
-                if data:
-                    if "dedup_key" in data:
-                        seen_keys.add(data["dedup_key"])
-                    if "url_hash" in data:
-                        seen_keys.add(data["url_hash"])
+            # Query 2: only check url_hash for keys NOT already matched by dedup_key
+            unmatched = [k for k in chunk if k not in seen_keys]
+            if unmatched:
+                docs_url = articles_ref.where(filter=firestore.FieldFilter("url_hash", "in", unmatched)).stream()
+                for doc in docs_url:
+                    data = doc.to_dict()
+                    if data:
+                        if "dedup_key" in data and data["dedup_key"]:
+                            seen_keys.add(data["dedup_key"])
+                            newly_confirmed.add(data["dedup_key"])
+                        if "url_hash" in data and data["url_hash"]:
+                            seen_keys.add(data["url_hash"])
+                            newly_confirmed.add(data["url_hash"])
         except Exception as e:
             logger.error(f"Error in batch_check_seen_articles: {e}")
+
+    if newly_confirmed:
+        _remember_seen_keys(newly_confirmed)
             
     return seen_keys
 

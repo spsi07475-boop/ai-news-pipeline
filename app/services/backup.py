@@ -160,7 +160,7 @@ def archive_articles_to_github(articles: list[dict], *, cutoff: datetime) -> Opt
     return last_url
 
 
-BACKUP_MAX_DOCS_PER_COLLECTION = 2000
+BACKUP_MAX_DOCS_PER_COLLECTION = 500
 BACKUP_ORDER_FIELDS = {
     "news_articles": "created_at",
     "review_queue": "created_at",

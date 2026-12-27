@@ -211,9 +211,61 @@ def _pipeline_catchup_due(db: firestore.Client) -> bool:
     return True
 
 
+def _record_job_watermark(db: firestore.Client, job_id: str, *, success: bool) -> None:
+    """Persist a 1-document watermark so catch-up checks cost 1 read and survive restarts."""
+    if _is_testing():
+        return
+    try:
+        now = _utcnow()
+        payload = {
+            "job_id": job_id,
+            "last_attempt_at": now,
+            "last_status": "success" if success else "failed",
+        }
+        if success:
+            payload["last_success_at"] = now
+        db.collection("system_state").document(f"job_{job_id}").set(payload, merge=True)
+    except Exception as exc:
+        logger.warning("Could not update watermark for %s: %s", job_id, exc)
+
+
+_FAILED_JOB_COOLDOWN = timedelta(hours=6)
+
+
 def _job_catchup_due(db: firestore.Client, job_id: str, due_after: timedelta) -> bool:
-    """Return True when a periodic job has no successful run within due_after."""
+    """Return True when a periodic job has no successful run within due_after.
+
+    Reads a single `system_state/job_{job_id}` document (1 read total) instead of
+    scanning `scheduler_logs` where frequent 15/30-min pipeline logs push daily
+    backup/cleanup successes out of the query window within ~4 hours.
+    """
     now = _utcnow()
+    try:
+        snap = db.collection("system_state").document(f"job_{job_id}").get()
+        if snap.exists:
+            data = snap.to_dict() or {}
+            last_success = _aware(data.get("last_success_at"))
+            last_attempt = _aware(data.get("last_attempt_at"))
+            if last_success and (now - last_success) < due_after:
+                return False
+            # Avoid retry-storming daily jobs on every restart when they keep failing.
+            if (
+                data.get("last_status") == "failed"
+                and last_attempt
+                and (now - last_attempt) < _FAILED_JOB_COOLDOWN
+            ):
+                logger.info(
+                    "Skipping catch-up for %s because last failed attempt was too recent (%s).",
+                    job_id,
+                    last_attempt.isoformat(),
+                )
+                return False
+            return True
+    except Exception as exc:
+        logger.warning("Could not read watermark for %s: %s", job_id, exc)
+        return False
+
+    # First-time fallback before watermark exists: check recent scheduler_logs once.
     try:
         docs = query_to_list_with_timeout(
             db.collection("scheduler_logs")
@@ -233,6 +285,7 @@ def _job_catchup_due(db: firestore.Client, job_id: str, due_after: timedelta) ->
         if status == "success" and created_at:
             return now - created_at >= due_after
 
+    # No watermark and no recent log found — record an attempt cooldown when it runs.
     return True
 
 
@@ -327,16 +380,18 @@ def _scheduled_cleanup() -> None:
     if not _database_ready_for_job("database_cleanup"):
         return
     _log_scheduler_event("database_cleanup", "started", "Scheduled cleanup started")
+    db = get_firestore_client()
     try:
-        db = get_firestore_client()
         archive_stats = archive_old_published_articles(db)
         stats = cleanup_old_records(db)
+        _record_job_watermark(db, "database_cleanup", success=True)
         _log_scheduler_event(
             "database_cleanup",
             "success",
             str({"news_archive": archive_stats, "cleanup": stats}),
         )
     except Exception as exc:
+        _record_job_watermark(db, "database_cleanup", success=False)
         _log_scheduler_event("database_cleanup", "failed", str(exc))
         logger.error("Scheduled database cleanup failed: %s", exc, exc_info=True)
         raise
@@ -346,6 +401,7 @@ def _scheduled_backup() -> None:
     if not _database_ready_for_job("database_backup"):
         return
     _log_scheduler_event("database_backup", "started", "Scheduled backup started")
+    db = get_firestore_client()
     try:
         if settings.github_backup_repo and settings.github_backup_token:
             backup_firestore_to_github()
@@ -353,8 +409,10 @@ def _scheduled_backup() -> None:
             backup_firestore_to_drive()
         else:
             raise ValueError("No backup provider configured.")
+        _record_job_watermark(db, "database_backup", success=True)
         _log_scheduler_event("database_backup", "success", "Backup completed successfully")
     except Exception as exc:
+        _record_job_watermark(db, "database_backup", success=False)
         _log_scheduler_event("database_backup", "failed", str(exc))
         logger.error("Scheduled backup failed: %s", exc, exc_info=True)
         raise

@@ -63,7 +63,7 @@ class Settings(BaseSettings):
 
     # ── News Collection ────────────────────────────────────────────
     enable_scheduler: bool = True
-    collection_interval_minutes: int = 15
+    collection_interval_minutes: int = 30
     max_articles_per_source: int = 20
     max_articles_per_run: int = 30
     semantic_dedup_threshold: float = 0.35

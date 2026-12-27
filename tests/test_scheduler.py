@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 
 from app.models import RunStatus
 from app.services.scheduler import (
+    _job_catchup_due,
     _pipeline_catchup_due,
     _recover_stale_pipeline_runs,
     get_scheduler_status,
@@ -88,3 +89,67 @@ def test_pipeline_catchup_not_due_when_recent_run_exists(db, monkeypatch):
     })
 
     assert _pipeline_catchup_due(db) is False
+
+
+def test_job_catchup_uses_watermark_even_when_scheduler_logs_flooded(db):
+    now = datetime.now(timezone.utc)
+    # Simulate 60 recent pipeline logs pushing daily job logs out of top-50 window
+    for i in range(60):
+        db.collection("scheduler_logs").document(f"pipe-{i}").set({
+            "job_id": "news_pipeline",
+            "status": "success",
+            "created_at": now - timedelta(minutes=i * 5),
+        })
+    db.collection("system_state").document("job_database_backup").set({
+        "job_id": "database_backup",
+        "last_status": "success",
+        "last_success_at": now - timedelta(hours=10),
+        "last_attempt_at": now - timedelta(hours=10),
+    })
+
+    assert _job_catchup_due(db, "database_backup", timedelta(hours=24)) is False
+
+
+def test_job_catchup_respects_failed_cooldown(db):
+    now = datetime.now(timezone.utc)
+    db.collection("system_state").document("job_database_cleanup").set({
+        "job_id": "database_cleanup",
+        "last_status": "failed",
+        "last_success_at": now - timedelta(hours=30),
+        "last_attempt_at": now - timedelta(hours=1),
+    })
+
+    assert _job_catchup_due(db, "database_cleanup", timedelta(hours=24)) is False
+
+
+def test_job_catchup_due_when_watermark_older_than_24h(db):
+    now = datetime.now(timezone.utc)
+    db.collection("system_state").document("job_database_backup").set({
+        "job_id": "database_backup",
+        "last_status": "success",
+        "last_success_at": now - timedelta(hours=25),
+        "last_attempt_at": now - timedelta(hours=25),
+    })
+
+    assert _job_catchup_due(db, "database_backup", timedelta(hours=24)) is True
+
+
+def test_batch_check_seen_articles_caches_confirmed_keys(db):
+    from app.services.dedup import article_dedup_key, batch_check_seen_articles, clear_seen_keys_cache
+
+    clear_seen_keys_cache()
+    raw = {"source_id": "s1", "original_url": "https://example.com/cached-story", "raw_title": "Cached"}
+    key = article_dedup_key(raw)
+    db.collection("news_articles").document("art-1").set({
+        "dedup_key": key,
+        "url_hash": key,
+    })
+
+    first = batch_check_seen_articles(db, [raw])
+    assert key in first
+
+    # Remove from mock DB — memory cache must still return it without needing another read
+    db.collection("news_articles").document("art-1").delete()
+    second = batch_check_seen_articles(db, [raw])
+    assert key in second
+    clear_seen_keys_cache()
