@@ -161,10 +161,17 @@ def archive_articles_to_github(articles: list[dict], *, cutoff: datetime) -> Opt
 
 
 BACKUP_MAX_DOCS_PER_COLLECTION = 2000
+BACKUP_ORDER_FIELDS = {
+    "news_articles": "created_at",
+    "review_queue": "created_at",
+    "pipeline_runs": "started_at",
+}
 
 
 def build_firestore_backup_payload(max_docs_per_collection: int = BACKUP_MAX_DOCS_PER_COLLECTION) -> dict:
-    """Create a bounded JSON-serializable Firestore backup payload."""
+    """Create a bounded JSON-serializable Firestore backup payload (newest first)."""
+    from google.cloud import firestore as gc_firestore
+
     db = get_firestore_client()
     backup_data = {
         "_metadata": {
@@ -176,7 +183,24 @@ def build_firestore_backup_payload(max_docs_per_collection: int = BACKUP_MAX_DOC
     }
 
     for col_name in BACKUP_COLLECTIONS:
-        docs = list(db.collection(col_name).limit(max_docs_per_collection).stream())
+        order_field = BACKUP_ORDER_FIELDS.get(col_name)
+        if order_field:
+            try:
+                docs = list(
+                    db.collection(col_name)
+                    .order_by(order_field, direction=gc_firestore.Query.DESCENDING)
+                    .limit(max_docs_per_collection)
+                    .stream()
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Ordered backup query failed for %s (%s); falling back to bounded query.",
+                    col_name,
+                    exc,
+                )
+                docs = list(db.collection(col_name).limit(max_docs_per_collection).stream())
+        else:
+            docs = list(db.collection(col_name).limit(max_docs_per_collection).stream())
         backup_data[col_name] = [
             {
                 "id": doc.id,

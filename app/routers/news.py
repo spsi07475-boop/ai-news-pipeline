@@ -47,18 +47,42 @@ _firestore_cooldown_until: float = 0.0
 _FIRESTORE_COOLDOWN_SECONDS = 60
 _snapshot_lock = threading.Lock()
 _SNAPSHOT_CACHE_KEY = "news:snapshot:published"
+_MISSING_SLUG_TTL_SECONDS = 300
+_MISSING_SLUG_MAX_ENTRIES = 500
+_missing_slugs: dict[str, float] = {}
+_missing_slugs_lock = threading.Lock()
+
+
+def _is_missing_slug_cached(slug: str) -> bool:
+    now = time()
+    with _missing_slugs_lock:
+        expires_at = _missing_slugs.get(slug)
+        if expires_at is None:
+            return False
+        if now >= expires_at:
+            _missing_slugs.pop(slug, None)
+            return False
+        return True
+
+
+def _cache_missing_slug(slug: str) -> None:
+    now = time()
+    with _missing_slugs_lock:
+        if len(_missing_slugs) >= _MISSING_SLUG_MAX_ENTRIES:
+            expired = [k for k, exp in _missing_slugs.items() if now >= exp]
+            for k in expired:
+                _missing_slugs.pop(k, None)
+            if len(_missing_slugs) >= _MISSING_SLUG_MAX_ENTRIES:
+                _missing_slugs.clear()
+        _missing_slugs[slug] = now + _MISSING_SLUG_TTL_SECONDS
 
 
 def _serialize_article_doc(doc) -> dict:
-    data = dict(doc.to_dict() or {})
-    data["id"] = doc.id
-    return NewsArticle.model_validate(data).model_dump(mode="json")
+    return model_from_doc(NewsArticle, doc).model_dump(mode="json")
 
 
 def _serialize_source_doc(doc) -> dict:
-    data = dict(doc.to_dict() or {})
-    data["id"] = doc.id
-    return NewsSource.model_validate(data).model_dump(mode="json")
+    return model_from_doc(NewsSource, doc).model_dump(mode="json")
 
 
 def _get_published_snapshot(
@@ -107,9 +131,23 @@ def _get_published_snapshot(
             )
             source_docs = query_to_list_with_timeout(db.collection("news_sources"))
 
+            serialized_articles = []
+            for doc in article_docs:
+                try:
+                    serialized_articles.append(_serialize_article_doc(doc))
+                except Exception as doc_exc:
+                    logger.warning("Skipping malformed article doc %s in snapshot: %s", doc.id, doc_exc)
+
+            serialized_sources = {}
+            for doc in source_docs:
+                try:
+                    serialized_sources[doc.id] = _serialize_source_doc(doc)
+                except Exception as doc_exc:
+                    logger.warning("Skipping malformed source doc %s in snapshot: %s", doc.id, doc_exc)
+
             payload = {
-                "articles": [_serialize_article_doc(doc) for doc in article_docs],
-                "sources": {doc.id: _serialize_source_doc(doc) for doc in source_docs},
+                "articles": serialized_articles,
+                "sources": serialized_sources,
             }
             set_public_cache(scoped_key, payload)
             return _deserialize(payload)
@@ -742,10 +780,17 @@ def get_article_by_slug(
                     raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="This article has moved to the archive.")
                 return _to_detail(article, sources.get(article.source_id), language)
 
+    if _is_missing_slug_cached(slug):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Article '{slug}' not found.",
+        )
+
     def build() -> NewsArticleDetail:
         docs = query_to_list_with_timeout(db.collection("news_articles").where(filter=firestore.FieldFilter("slug", "==", slug)).where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)).limit(1))
         
         if not docs:
+            _cache_missing_slug(slug)
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Article '{slug}' not found.",
@@ -753,6 +798,7 @@ def get_article_by_slug(
             
         article = model_from_doc(NewsArticle, docs[0])
         if not _is_live_article(article):
+            _cache_missing_slug(slug)
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="This article has moved to the archive.")
         sources = _get_sources_map(db)
         return _to_detail(article, sources.get(article.source_id), language)

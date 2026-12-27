@@ -69,12 +69,23 @@ def archive_old_published_articles(
     """Archive older published news to GitHub, then delete it from the live database."""
     cutoff = live_news_cutoff(now)
     old_docs: list[tuple[Any, dict[str, Any]]] = []
-    query = (
-        db.collection("news_articles")
-        .where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value))
-        .limit(batch_limit)
+    base_query = db.collection("news_articles").where(
+        filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value)
     )
-    for doc in query.stream():
+    try:
+        ordered_query = base_query.order_by(
+            "published_at", direction=firestore.Query.ASCENDING
+        ).limit(batch_limit)
+        docs = list(ordered_query.stream())
+    except Exception as exc:
+        logger.warning(
+            "Ordered archive query failed (composite index may be missing); "
+            "falling back to bounded unordered query: %s",
+            exc,
+        )
+        docs = list(base_query.limit(batch_limit).stream())
+
+    for doc in docs:
         data = doc.to_dict() or {}
         news_time = article_news_datetime(data)
         if news_time and news_time < cutoff:
@@ -138,19 +149,33 @@ def cleanup_old_records(
             doc.reference.delete()
             stats["unpublished_articles_deleted"] += 1
 
-    # Delete review queue items (bounded per run to avoid full-collection scan)
-    reviews = list(db.collection("review_queue").limit(CLEANUP_BATCH_LIMIT).stream())
-    for doc in reviews:
-        data = doc.to_dict() or {}
-        created_at = data.get("created_at")
-        article_id = data.get("article_id")
-        
-        # We handle datetime parsing properly in real prod, assume they are datetime objects if using pydantic
-        if isinstance(created_at, datetime) and created_at < review_cutoff:
+    # Delete old review queue items using an indexed server-side cutoff filter
+    old_reviews = list(
+        db.collection("review_queue")
+        .where(filter=firestore.FieldFilter("created_at", "<", review_cutoff))
+        .limit(CLEANUP_BATCH_LIMIT)
+        .stream()
+    )
+    deleted_review_ids: set[str] = set()
+    for doc in old_reviews:
+        doc.reference.delete()
+        deleted_review_ids.add(doc.id)
+        stats["review_queue_deleted"] += 1
+
+    # Also remove review queue items linked to stale unpublished articles deleted above
+    for i in range(0, len(stale_article_ids), 30):
+        chunk = stale_article_ids[i : i + 30]
+        orphan_reviews = list(
+            db.collection("review_queue")
+            .where(filter=firestore.FieldFilter("article_id", "in", chunk))
+            .limit(CLEANUP_BATCH_LIMIT)
+            .stream()
+        )
+        for doc in orphan_reviews:
+            if doc.id in deleted_review_ids:
+                continue
             doc.reference.delete()
-            stats["review_queue_deleted"] += 1
-        elif article_id in stale_article_ids:
-            doc.reference.delete()
+            deleted_review_ids.add(doc.id)
             stats["review_queue_deleted"] += 1
 
     # Delete pipeline runs (bounded per run)

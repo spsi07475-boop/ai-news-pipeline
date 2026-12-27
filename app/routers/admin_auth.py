@@ -372,10 +372,10 @@ def update_user(
     username = body.username.strip()
     if username.lower() == _primary_username(db).lower():
         raise HTTPException(status_code=409, detail="That username is reserved for the primary admin account.")
-    duplicate = list(db.collection("app_users").where(filter=firestore.FieldFilter("username", "==", username)).stream())
+    duplicate = list(db.collection("app_users").where(filter=firestore.FieldFilter("username", "==", username)).limit(2).stream())
     if any(doc.id != user_id for doc in duplicate):
         raise HTTPException(status_code=409, detail="That username already exists.")
-    dup_email = list(db.collection("app_users").where(filter=firestore.FieldFilter("email", "==", body.email)).stream())
+    dup_email = list(db.collection("app_users").where(filter=firestore.FieldFilter("email", "==", body.email)).limit(2).stream())
     if any(doc.id != user_id for doc in dup_email):
         raise HTTPException(status_code=409, detail="That email address is already in use.")
     values = {
