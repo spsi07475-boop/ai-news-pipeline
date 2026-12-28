@@ -33,6 +33,9 @@ from app.services.dedup import (
     content_fingerprint,
     check_semantic_duplicate,
     batch_check_seen_articles,
+    record_content_fingerprint,
+    record_seen_article,
+    remember_seen_keys,
     url_hash,
 )
 from app.services.summarizer import process_ai_enrichment
@@ -44,20 +47,47 @@ from app.services.public_cache import clear_public_news_cache
 
 logger = logging.getLogger(__name__)
 _run_lock = Lock()
+_wiki_image_cooldown_until: float = 0.0
+_WIKI_IMAGE_COOLDOWN_SECONDS: float = 1800.0
 
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def clear_fallback_image_cooldown() -> None:
+    """Reset Wikipedia fallback image API cooldown (useful in tests)."""
+    global _wiki_image_cooldown_until
+    _wiki_image_cooldown_until = 0.0
+
+
 def find_fallback_image(title: str) -> str | None:
     """Fetches a relevant fallback image from Wikipedia using the article title."""
+    global _wiki_image_cooldown_until
     if not title or title == "Untitled":
         return None
+    if time.monotonic() < _wiki_image_cooldown_until:
+        return None
     try:
-        query = " ".join(re.findall(r'\w+', title)[:4])
-        url = f"https://en.wikipedia.org/w/api.php?action=query&format=json&prop=pageimages&pithumbsize=800&generator=search&gsrsearch={query}&gsrlimit=1"
-        resp = httpx.get(url, timeout=5.0)
+        query = " ".join(re.findall(r"\w+", title)[:4])
+        if not query:
+            return None
+        resp = httpx.get(
+            "https://en.wikipedia.org/w/api.php",
+            params={
+                "action": "query",
+                "format": "json",
+                "prop": "pageimages",
+                "pithumbsize": 800,
+                "generator": "search",
+                "gsrsearch": query,
+                "gsrlimit": 1,
+            },
+            headers={
+                "User-Agent": "SamayaPatrikaBot/2.0 (https://samayapatrika.app; contact@samayapatrika.app)"
+            },
+            timeout=5.0,
+        )
         resp.raise_for_status()
         data = resp.json()
         pages = data.get("query", {}).get("pages", {})
@@ -65,6 +95,17 @@ def find_fallback_image(title: str) -> str | None:
             page = list(pages.values())[0]
             if "thumbnail" in page:
                 return page["thumbnail"]["source"]
+    except httpx.HTTPStatusError as exc:
+        status_code = exc.response.status_code
+        if status_code in (403, 429):
+            _wiki_image_cooldown_until = time.monotonic() + _WIKI_IMAGE_COOLDOWN_SECONDS
+            logger.warning(
+                "Wikipedia fallback image API returned HTTP %d; cooling down for %ds.",
+                status_code,
+                int(_WIKI_IMAGE_COOLDOWN_SECONDS),
+            )
+        else:
+            logger.warning("Failed to find fallback image for '%s': %s", title, exc)
     except Exception as exc:
         logger.warning("Failed to find fallback image for '%s': %s", title, exc)
     return None
@@ -80,6 +121,16 @@ def _fail_article(db: firestore.Client, article: NewsArticle, error: str) -> Non
             "error_message": article.error_message,
             "updated_at": article.updated_at
         })
+        if article.content_fingerprint and article.content_fingerprint != content_fingerprint(""):
+            try:
+                record_content_fingerprint(
+                    db,
+                    article.content_fingerprint,
+                    article.id,
+                    ArticleStatus.FAILED.value,
+                )
+            except Exception as exc:
+                logger.debug("Failed to update content_fingerprint on article failure: %s", exc)
 
 
 def _process_article(
@@ -103,11 +154,12 @@ def _process_article(
         logger.debug("Skipped duplicate article: url=%s dedup_key=%s", url, dedup_key)
         return
 
+    u_hash = url_hash(url) if url else ""
     doc_ref = db.collection("news_articles").document()
     article = NewsArticle(
         id=doc_ref.id,
         source_id=raw_dict["source_id"],
-        url_hash=dedup_key,
+        url_hash=u_hash or dedup_key,
         dedup_key=dedup_key,
         original_url=url,
         original_language=raw_dict.get("raw_language", "en"),
@@ -119,6 +171,11 @@ def _process_article(
         status=ArticleStatus.DRAFT.value,
     )
     doc_ref.set(article.model_dump(exclude={"id"}))
+    record_seen_article(db, dedup_key, u_hash, article.id)
+    if seen_set is not None:
+        seen_set.add(dedup_key)
+        if u_hash:
+            seen_set.add(u_hash)
     stats["new_raw"] = stats.get("new_raw", 0) + 1
 
     try:
@@ -129,13 +186,18 @@ def _process_article(
         fp = content_fingerprint(clean_content or clean_title or "")
         article.content_fingerprint = fp
         empty_fp = content_fingerprint("")
-        if fp != empty_fp and content_already_seen(db, fp, exclude_article_id=article.id):
+        if fp != empty_fp and content_already_seen(
+            db, fp, exclude_article_id=article.id, recent_articles=recent_published
+        ):
             stats["skipped_dedup"] = stats.get("skipped_dedup", 0) + 1
             article.status = ArticleStatus.REJECTED.value
             article.error_message = "Rejected: Duplicate content"
             doc_ref.update({"content_fingerprint": fp, "status": article.status, "error_message": article.error_message})
             logger.debug("Near-duplicate content flagged: %s", url)
             return
+
+        if fp != empty_fp:
+            record_content_fingerprint(db, fp, article.id, ArticleStatus.DRAFT.value)
 
         data["clean_title"] = clean_title
         data["clean_content"] = clean_content
@@ -162,6 +224,8 @@ def _process_article(
             article.status = ArticleStatus.REJECTED.value
             article.error_message = f"Rejected: Semantic duplicate of '{matching_title}'"
             doc_ref.update({"status": article.status, "error_message": article.error_message})
+            if fp != empty_fp:
+                record_content_fingerprint(db, fp, article.id, ArticleStatus.REJECTED.value)
             logger.info("Semantic duplicate detected: '%s' matches existing '%s'", article.title_en or article.raw_title, matching_title)
             return
 
@@ -220,10 +284,12 @@ def _process_article(
         article.status = ArticleStatus.PUBLISHED.value
         article.published_at = _utcnow()
         doc_ref.set(article.model_dump(exclude={"id"}))
+        if fp != empty_fp:
+            record_content_fingerprint(db, fp, article.id, ArticleStatus.PUBLISHED.value)
         stats["auto_published"] = stats.get("auto_published", 0) + 1
 
         if recent_published is not None:
-            recent_published.append(article.model_dump())
+            recent_published.append({"id": article.id, **article.model_dump()})
 
         if article.is_breaking:
             try:
@@ -284,6 +350,77 @@ def _prioritize_and_limit_articles(
     return unseen
 
 
+def _extract_warnings_from_health(name: str, health: object) -> list[str]:
+    if not isinstance(health, dict):
+        return []
+    found: list[str] = []
+    seen_provs: set[str] = set()
+
+    if isinstance(health.get("warnings"), list):
+        found.extend(str(w) for w in health["warnings"] if w)
+    if health.get("warning"):
+        found.append(str(health["warning"]))
+
+    cooldowns = health.get("cooldowns")
+    if isinstance(cooldowns, dict):
+        for prov_name, info in cooldowns.items():
+            if not isinstance(info, dict):
+                continue
+            active = info.get("cooldown_active") or info.get("in_cooldown")
+            err = info.get("last_error") or info.get("error") or info.get("reason")
+            if active or err:
+                found.append(f"{name}.{prov_name}: {err or 'in cooldown'}")
+                seen_provs.add(prov_name)
+
+    last_errors = health.get("last_errors")
+    if isinstance(last_errors, dict):
+        for prov_name, err in last_errors.items():
+            if err and prov_name not in seen_provs:
+                found.append(f"{name}.{prov_name}: {err}")
+                seen_provs.add(prov_name)
+
+    providers = health.get("providers")
+    if isinstance(providers, dict):
+        for prov_name, info in providers.items():
+            if prov_name in seen_provs or not isinstance(info, dict):
+                continue
+            in_cooldown = info.get("in_cooldown") or info.get("cooldown_active")
+            err = info.get("last_error") or info.get("error") or info.get("reason")
+            if in_cooldown or err:
+                found.append(f"{name}.{prov_name}: {err or 'in cooldown'}")
+                seen_provs.add(prov_name)
+
+    in_cooldown = health.get("in_cooldown") or health.get("cooldown_active")
+    status = health.get("status")
+    last_error = health.get("last_error") or health.get("error") or health.get("reason")
+    if (in_cooldown or status in ("degraded", "error") or last_error) and not found:
+        found.append(f"{name}: {last_error or status or 'in cooldown'}")
+    return found
+
+
+def _collect_provider_warnings() -> list[str]:
+    warnings: list[str] = []
+    try:
+        import app.services.summarizer as summarizer_mod
+
+        fn = getattr(summarizer_mod, "get_summarizer_health", None)
+        if callable(fn):
+            warnings.extend(_extract_warnings_from_health("summarizer", fn()))
+    except Exception as exc:
+        logger.debug("Could not inspect summarizer health: %s", exc)
+
+    try:
+        import app.services.translator as translator_mod
+
+        fn = getattr(translator_mod, "get_translator_health", None)
+        if callable(fn):
+            warnings.extend(_extract_warnings_from_health("translator", fn()))
+    except Exception as exc:
+        logger.debug("Could not inspect translator health: %s", exc)
+
+    return list(dict.fromkeys(warnings))
+
+
 @log_execution_time
 def run_pipeline(db: firestore.Client, triggered_by: str = "scheduler") -> PipelineRun:
     with _run_lock:
@@ -319,15 +456,27 @@ def run_pipeline(db: firestore.Client, triggered_by: str = "scheduler") -> Pipel
             selected_articles = _prioritize_and_limit_articles(raw_articles, seen_set, stats)
 
             # Pre-fetch recent published articles once to optimize semantic checks
-            recent_published = []
+            recent_published: list[dict] = []
             if selected_articles:
                 try:
                     query = (
                         db.collection("news_articles")
                         .where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value))
+                        .order_by("published_at", direction=firestore.Query.DESCENDING)
                         .limit(60)
                     )
-                    recent_published = [doc.to_dict() for doc in query.stream()]
+                    recent_published = [
+                        {"id": doc.id, **(doc.to_dict() or {})}
+                        for doc in query.stream()
+                    ]
+                    preseed_keys = set()
+                    for item in recent_published:
+                        if item.get("dedup_key"):
+                            preseed_keys.add(item["dedup_key"])
+                        if item.get("url_hash"):
+                            preseed_keys.add(item["url_hash"])
+                    if preseed_keys:
+                        remember_seen_keys(preseed_keys)
                 except Exception as e:
                     logger.error("Failed to pre-fetch published articles for semantic check: %s", e)
 
@@ -342,6 +491,14 @@ def run_pipeline(db: firestore.Client, triggered_by: str = "scheduler") -> Pipel
             logger.error("Pipeline run #%s failed: %s", run.id, top_exc, exc_info=True)
 
         finally:
+            provider_warnings = _collect_provider_warnings()
+            if provider_warnings:
+                stats["provider_warnings"] = provider_warnings
+                logger.warning(
+                    "Pipeline run #%s provider warnings: %s",
+                    run.id,
+                    "; ".join(provider_warnings),
+                )
             run.finished_at = _utcnow()
             end_time = time.perf_counter()
             run.execution_time_ms = (end_time - start_time) * 1000

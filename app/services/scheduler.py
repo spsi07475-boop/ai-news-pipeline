@@ -8,12 +8,18 @@ import logging
 import os
 import sys
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.events import EVENT_JOB_EXECUTED, EVENT_JOB_ERROR, EVENT_JOB_MISSED
 from google.cloud import firestore
 from app.config import settings
-from app.database import get_firestore_client, ping_db, query_to_list_with_timeout
+from app.database import (
+    get_database_runtime_status,
+    get_firestore_client,
+    ping_db,
+    query_to_list_with_timeout,
+)
 from app.models import RunStatus, SchedulerLog
 from app.services.maintenance import archive_old_published_articles, cleanup_old_records
 from app.services.pipeline import run_pipeline
@@ -23,6 +29,61 @@ from app.services.firestore_utils import model_from_doc
 logger = logging.getLogger(__name__)
 _listener_registered = False
 _lock_acquired = False
+_FIRESTORE_QUOTA_PAUSE_SECONDS = 900  # 15 minutes
+_firestore_quota_pause_until: float = 0.0
+_quota_pause_lock = threading.Lock()
+
+
+def _is_quota_error(exc: BaseException) -> bool:
+    """Return True if exc (or its cause/context) represents a Firestore 429/ResourceExhausted quota error."""
+    try:
+        from google.api_core import exceptions as gcp_exceptions
+        quota_types: tuple[type[BaseException], ...] = (gcp_exceptions.ResourceExhausted,)
+    except Exception:
+        quota_types = ()
+
+    seen: set[int] = set()
+    cur: BaseException | None = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if quota_types and isinstance(cur, quota_types):
+            return True
+        name = cur.__class__.__name__.lower()
+        msg = str(cur).lower()
+        if (
+            "resourceexhausted" in name
+            or "resource_exhausted" in msg
+            or "quota" in msg
+            or "429" in msg
+        ):
+            return True
+        cur = cur.__cause__ or cur.__context__
+    return False
+
+
+def _is_firestore_quota_paused() -> bool:
+    with _quota_pause_lock:
+        return time.monotonic() < _firestore_quota_pause_until
+
+
+def _set_firestore_quota_pause(exc: BaseException | None = None, seconds: int = _FIRESTORE_QUOTA_PAUSE_SECONDS) -> None:
+    global _firestore_quota_pause_until
+    until = time.monotonic() + max(1, seconds)
+    with _quota_pause_lock:
+        if until > _firestore_quota_pause_until:
+            _firestore_quota_pause_until = until
+    if exc is not None:
+        logger.error(
+            "Firestore quota pause activated for %ds after quota error: %s",
+            seconds,
+            exc,
+        )
+
+
+def clear_firestore_quota_pause() -> None:
+    global _firestore_quota_pause_until
+    with _quota_pause_lock:
+        _firestore_quota_pause_until = 0.0
 
 scheduler = AsyncIOScheduler(
     job_defaults={
@@ -113,6 +174,14 @@ def _detect_multiple_workers() -> bool:
 
 
 def _log_scheduler_event(job_id: str, status: str, message: str, scheduled_at=None):
+    if _is_firestore_quota_paused():
+        logger.warning(
+            "Skipping Firestore scheduler_logs write for %s (%s) while quota pause is active: %s",
+            job_id,
+            status,
+            message[:200],
+        )
+        return
     try:
         db = get_firestore_client()
         log_ref = db.collection("scheduler_logs").document()
@@ -125,12 +194,24 @@ def _log_scheduler_event(job_id: str, status: str, message: str, scheduled_at=No
         )
         log_ref.set(sl.model_dump(exclude={"id"}))
     except Exception as e:
+        if _is_quota_error(e):
+            _set_firestore_quota_pause(e)
         logger.error(f"Failed to log scheduler event: {e}")
 
 
 def _database_ready_for_job(job_id: str) -> bool:
+    if _is_firestore_quota_paused():
+        logger.warning(
+            "Skipping scheduled job %s because Firestore quota pause is active.",
+            job_id,
+        )
+        return False
     if ping_db():
         return True
+    last_error = (get_database_runtime_status() or {}).get("last_error") or ""
+    low_err = str(last_error).lower()
+    if any(tok in low_err for tok in ("429", "quota", "resource_exhausted", "resourceexhausted")):
+        _set_firestore_quota_pause(RuntimeError(last_error))
     logger.warning(
         "Skipping scheduled job %s because Firestore is not currently healthy. "
         "Check /health for the current database diagnostic.",
@@ -149,6 +230,7 @@ def _recover_stale_pipeline_runs(db: firestore.Client) -> int:
         docs = query_to_list_with_timeout(
             db.collection("pipeline_runs")
             .where(filter=firestore.FieldFilter("status", "==", RunStatus.RUNNING.value))
+            .limit(50)
         )
     except Exception as exc:
         logger.warning("Could not inspect stale pipeline runs during scheduler startup: %s", exc)
@@ -213,7 +295,7 @@ def _pipeline_catchup_due(db: firestore.Client) -> bool:
 
 def _record_job_watermark(db: firestore.Client, job_id: str, *, success: bool) -> None:
     """Persist a 1-document watermark so catch-up checks cost 1 read and survive restarts."""
-    if _is_testing():
+    if _is_testing() or _is_firestore_quota_paused():
         return
     try:
         now = _utcnow()
@@ -226,6 +308,8 @@ def _record_job_watermark(db: firestore.Client, job_id: str, *, success: bool) -
             payload["last_success_at"] = now
         db.collection("system_state").document(f"job_{job_id}").set(payload, merge=True)
     except Exception as exc:
+        if _is_quota_error(exc):
+            _set_firestore_quota_pause(exc)
         logger.warning("Could not update watermark for %s: %s", job_id, exc)
 
 
@@ -270,7 +354,7 @@ def _job_catchup_due(db: firestore.Client, job_id: str, due_after: timedelta) ->
         docs = query_to_list_with_timeout(
             db.collection("scheduler_logs")
             .order_by("created_at", direction=firestore.Query.DESCENDING)
-            .limit(50)
+            .limit(20)
         )
     except Exception as exc:
         logger.warning("Could not inspect scheduler logs for %s catch-up: %s", job_id, exc)
@@ -371,7 +455,11 @@ def _scheduled_pipeline() -> None:
         run_pipeline(db, "scheduler")
         _log_scheduler_event("news_pipeline", "success", "Scheduled run completed")
     except Exception as exc:
-        _log_scheduler_event("news_pipeline", "failed", str(exc))
+        if _is_quota_error(exc):
+            _set_firestore_quota_pause(exc)
+            logger.error("Scheduled pipeline hit Firestore quota/429: %s", exc)
+        else:
+            _log_scheduler_event("news_pipeline", "failed", str(exc))
         raise
 
 
@@ -391,9 +479,13 @@ def _scheduled_cleanup() -> None:
             str({"news_archive": archive_stats, "cleanup": stats}),
         )
     except Exception as exc:
-        _record_job_watermark(db, "database_cleanup", success=False)
-        _log_scheduler_event("database_cleanup", "failed", str(exc))
-        logger.error("Scheduled database cleanup failed: %s", exc, exc_info=True)
+        if _is_quota_error(exc):
+            _set_firestore_quota_pause(exc)
+            logger.error("Scheduled database cleanup hit Firestore quota/429: %s", exc)
+        else:
+            _record_job_watermark(db, "database_cleanup", success=False)
+            _log_scheduler_event("database_cleanup", "failed", str(exc))
+            logger.error("Scheduled database cleanup failed: %s", exc, exc_info=True)
         raise
 
 def _scheduled_backup() -> None:
@@ -412,9 +504,13 @@ def _scheduled_backup() -> None:
         _record_job_watermark(db, "database_backup", success=True)
         _log_scheduler_event("database_backup", "success", "Backup completed successfully")
     except Exception as exc:
-        _record_job_watermark(db, "database_backup", success=False)
-        _log_scheduler_event("database_backup", "failed", str(exc))
-        logger.error("Scheduled backup failed: %s", exc, exc_info=True)
+        if _is_quota_error(exc):
+            _set_firestore_quota_pause(exc)
+            logger.error("Scheduled backup hit Firestore quota/429: %s", exc)
+        else:
+            _record_job_watermark(db, "database_backup", success=False)
+            _log_scheduler_event("database_backup", "failed", str(exc))
+            logger.error("Scheduled backup failed: %s", exc, exc_info=True)
         raise
 
 def _scheduler_listener(event):
@@ -552,7 +648,7 @@ def get_scheduler_status() -> dict:
         
     last_run = None
     try:
-        if not _is_testing():
+        if not _is_testing() and not _is_firestore_quota_paused():
             db = get_firestore_client()
             docs = query_to_list_with_timeout(
                 db.collection("scheduler_logs")

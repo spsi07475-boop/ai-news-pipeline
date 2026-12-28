@@ -168,3 +168,163 @@ def test_admin_can_change_password(client, monkeypatch):
     assert changed.status_code == 200
     assert client.post("/api/v1/admin/auth/login", json={"username": "demo", "password": "demo123"}).status_code == 401
     assert client.post("/api/v1/admin/auth/login", json={"username": "demo", "password": "new-demo-123"}).status_code == 200
+
+
+@pytest.mark.parametrize("path", ["/live", "/health", "/"])
+def test_head_health_live_and_root_return_200(client, path):
+    get_resp = client.get(path)
+    head_resp = client.head(path)
+    assert get_resp.status_code == 200
+    assert head_resp.status_code == 200
+
+
+def test_admin_articles_does_not_trigger_backup_scans(client, db, monkeypatch):
+    from datetime import datetime, timezone
+    import app.routers.admin as admin_router
+    import app.services.backup as backup_service
+
+    assert not hasattr(admin_router, "_maybe_trigger_backup")
+
+    now = datetime.now(timezone.utc)
+    for i in range(505):
+        db.collection("news_articles").document(f"art-{i}").set({
+            "source_id": "src-1",
+            "raw_title": f"Article {i}",
+            "title_en": f"Article {i}",
+            "status": "published",
+            "category": "General",
+            "created_at": now,
+            "published_at": now,
+        })
+
+    backup_calls = []
+    monkeypatch.setattr(backup_service, "backup_firestore_to_github", lambda *a, **kw: backup_calls.append(True))
+
+    observed_limits = []
+    orig_collection = db.collection
+
+    def tracked_collection(name):
+        col = orig_collection(name)
+        if name == "news_articles":
+            orig_order_by = col.order_by
+            orig_where = col.where
+
+            def wrap_query(q):
+                orig_limit = q.limit
+
+                def tracked_limit(n):
+                    observed_limits.append(n)
+                    return orig_limit(n)
+
+                q.limit = tracked_limit
+                return q
+
+            def tracked_order_by(*args, **kwargs):
+                return wrap_query(orig_order_by(*args, **kwargs))
+
+            def tracked_where(*args, **kwargs):
+                return wrap_query(orig_where(*args, **kwargs))
+
+            col.order_by = tracked_order_by
+            col.where = tracked_where
+        return col
+
+    monkeypatch.setattr(db, "collection", tracked_collection)
+
+    resp = client.get("/api/v1/admin/articles?page=1&page_size=40")
+    assert resp.status_code == 200
+    assert backup_calls == []
+    assert observed_limits == [120]
+
+    observed_limits.clear()
+    resp_filtered = client.get("/api/v1/admin/articles?page=1&page_size=40&status=published")
+    assert resp_filtered.status_code == 200
+    assert observed_limits == [250]
+
+    observed_limits.clear()
+    resp_capped = client.get("/api/v1/admin/articles?page=20&page_size=100&status=published")
+    assert resp_capped.status_code == 200
+    assert observed_limits == [400]
+
+
+def test_admin_dashboard_and_audit_logs_use_bounded_limits(client, db, monkeypatch):
+    observed_limits = {}
+    orig_collection = db.collection
+
+    def tracked_collection(name):
+        col = orig_collection(name)
+        if name in ("pipeline_runs", "admin_audit_logs"):
+            orig_order_by = col.order_by
+
+            def tracked_order_by(*args, **kwargs):
+                q = orig_order_by(*args, **kwargs)
+                orig_limit = q.limit
+
+                def tracked_limit(n):
+                    observed_limits[name] = n
+                    return orig_limit(n)
+
+                q.limit = tracked_limit
+                return q
+
+            col.order_by = tracked_order_by
+        return col
+
+    monkeypatch.setattr(db, "collection", tracked_collection)
+
+    assert client.get("/api/v1/admin/dashboard").status_code == 200
+    assert observed_limits.get("pipeline_runs") == 50
+
+    assert client.get("/api/v1/admin/audit-logs").status_code == 200
+    assert observed_limits.get("admin_audit_logs") == 100
+
+
+def test_public_snapshot_reuses_news_sources_cache(client, db, monkeypatch):
+    from datetime import datetime, timezone
+    from app.routers import news as news_router
+    from app.services.public_cache import clear_public_news_cache
+
+    now = datetime.now(timezone.utc)
+    db.collection("news_sources").document("src-1").set({
+        "name": "Test Source",
+        "domain": "test.example.com",
+        "feed_url": "https://test.example.com/rss",
+        "is_active": True,
+    })
+    db.collection("news_articles").document("art-1").set({
+        "source_id": "src-1",
+        "url_hash": "hash-1",
+        "original_url": "https://test.example.com/1",
+        "raw_title": "Cached Source Story",
+        "title_en": "Cached Source Story",
+        "summary": "Summary",
+        "category": "General",
+        "status": "published",
+        "slug": "cached-source-story",
+        "published_at": now,
+    })
+
+    source_reads = 0
+    orig_collection = db.collection
+
+    def tracked_collection(name):
+        nonlocal source_reads
+        if name == "news_sources":
+            source_reads += 1
+        return orig_collection(name)
+
+    monkeypatch.setattr(db, "collection", tracked_collection)
+
+    assert client.get("/api/v1/news/").status_code == 200
+    assert source_reads == 1
+
+    # _get_sources_map reuses cached sources without extra news_sources read
+    sources = news_router._get_sources_map(db)
+    assert "src-1" in sources
+    assert source_reads == 1
+
+    # Clearing public cache invalidates both snapshot and sources cache
+    clear_public_news_cache()
+    assert client.get("/api/v1/news/").status_code == 200
+    assert source_reads == 2
+

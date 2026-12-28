@@ -28,6 +28,14 @@ from app.services.translator import detect_language
 
 logger = logging.getLogger(__name__)
 
+DEPRECATED_FEED_URLS: frozenset[str] = frozenset(
+    {
+        "https://kannada.oneindia.com/rss/feeds/kannada-news-fb.xml",
+        "https://www.udayavani.com/feed",
+        "https://newskarnataka.com/feed/",
+    }
+)
+
 DEFAULT_FEEDS = [
     # ── Kannada News ───────────────────────────────────────────────
     {
@@ -46,19 +54,9 @@ DEFAULT_FEEDS = [
         "feed_url": "https://tv9kannada.com/feed",
     },
     {
-        "name": "OneIndia Kannada",
-        "domain": "kannada.oneindia.com",
-        "feed_url": "https://kannada.oneindia.com/rss/feeds/kannada-news-fb.xml",
-    },
-    {
         "name": "Public TV",
         "domain": "publictv.in",
         "feed_url": "https://publictv.in/feed/",
-    },
-    {
-        "name": "Udayavani",
-        "domain": "udayavani.com",
-        "feed_url": "https://www.udayavani.com/feed",
     },
     # ── Mangaluru & Udupi Local (English) ──────────────────────────
     {
@@ -70,11 +68,6 @@ DEFAULT_FEEDS = [
         "name": "CoastalDigest",
         "domain": "coastaldigest.com",
         "feed_url": "https://www.coastaldigest.com/rss.xml",
-    },
-    {
-        "name": "NewsKarnataka",
-        "domain": "newskarnataka.com",
-        "feed_url": "https://newskarnataka.com/feed/",
     },
     {
         "name": "Mangalorean",
@@ -105,11 +98,39 @@ DEFAULT_FEEDS = [
 ]
 
 
-def seed_sources_if_empty(db: firestore.Client) -> None:
+def seed_sources_if_empty(
+    db: firestore.Client,
+    existing_docs: list | None = None,
+) -> list[NewsSource]:
     sources_ref = db.collection("news_sources")
-    docs = list(sources_ref.stream())
-    existing_feeds = {(doc.to_dict() or {}).get("feed_url") for doc in docs}
-    missing_feeds = [source for source in DEFAULT_FEEDS if source["feed_url"] not in existing_feeds]
+    docs = list(sources_ref.stream()) if existing_docs is None else list(existing_docs)
+
+    existing_feeds: set[str] = set()
+    for doc in docs:
+        data = doc.to_dict() or {}
+        feed_url = data.get("feed_url")
+        if feed_url:
+            existing_feeds.add(feed_url)
+            if feed_url in DEPRECATED_FEED_URLS and data.get("is_active", True):
+                reason = "Deprecated/removed RSS feed (403/410)"
+                sources_ref.document(doc.id).update(
+                    {
+                        "is_active": False,
+                        "last_failure_reason": reason,
+                    }
+                )
+                logger.info(
+                    "[SOURCE DISABLED] Auto-disabled deprecated feed %s (%s)",
+                    data.get("name", doc.id),
+                    feed_url,
+                )
+
+    missing_feeds = [
+        source
+        for source in DEFAULT_FEEDS
+        if source["feed_url"] not in existing_feeds
+    ]
+    created_sources: list[NewsSource] = []
     if missing_feeds:
         logger.info("Adding %d missing default NewsSource(s)...", len(missing_feeds))
         for source_data in missing_feeds:
@@ -121,6 +142,8 @@ def seed_sources_if_empty(db: firestore.Client) -> None:
                 feed_url=source_data["feed_url"],
             )
             doc_ref.set(source.model_dump(exclude={"id"}))
+            created_sources.append(source)
+    return created_sources
 
 
 def _parse_published(entry: Any) -> datetime | None:
@@ -155,6 +178,15 @@ def _extract_image(entry: Any, content: str) -> str | None:
     return None
 
 
+def _extract_http_status(error: str | None) -> int | None:
+    if not error:
+        return None
+    match = re.search(r"\bHTTP\s+(\d{3})\b", error)
+    if match:
+        return int(match.group(1))
+    return None
+
+
 def _should_fetch(source: NewsSource) -> bool:
     if not source.is_active:
         return False
@@ -164,6 +196,9 @@ def _should_fetch(source: NewsSource) -> bool:
             backoff_minutes = BACKOFF_BASE_MINUTES * (
                 2 ** (min(source.consecutive_failures - 1, BACKOFF_MAX_EXPONENT))
             )
+            reason = source.last_failure_reason or ""
+            if "HTTP 401" in reason or "HTTP 403" in reason or "[SOURCE BLOCKED]" in reason:
+                backoff_minutes = max(backoff_minutes, 12 * 60)
             anchor_aware = (
                 backoff_anchor.replace(tzinfo=timezone.utc)
                 if backoff_anchor.tzinfo is None
@@ -181,9 +216,20 @@ def _fetch_feed(source: NewsSource) -> tuple[list[dict], str | None]:
             source.feed_url,
             timeout=15,
             follow_redirects=True,
-            headers={"User-Agent": "NewsBot/2.0"},
+            headers={"User-Agent": "SamayaPatrikaBot/2.0 (+https://samayapatrika.app)"},
         )
         resp.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        status_code = exc.response.status_code
+        if status_code in (401, 403):
+            logger.warning(
+                "[SOURCE BLOCKED] %s (%s) returned HTTP %d",
+                source.name,
+                source.feed_url,
+                status_code,
+            )
+        reason = f"HTTP {status_code} fetching {source.feed_url}: {exc}"
+        return [], reason
     except Exception as exc:
         reason = f"Error fetching {source.feed_url}: {exc}"
         return [], reason
@@ -224,12 +270,17 @@ def _fetch_feed(source: NewsSource) -> tuple[list[dict], str | None]:
 
 
 def collect_all_articles(db: firestore.Client) -> tuple[list[dict], dict]:
-    seed_sources_if_empty(db)
+    docs = list(db.collection("news_sources").stream())
+    created_sources = seed_sources_if_empty(db, existing_docs=docs)
 
-    sources_ref = db.collection("news_sources").stream()
     sources = []
-    for doc in sources_ref:
-        sources.append(model_from_doc(NewsSource, doc))
+    for doc in docs:
+        src = model_from_doc(NewsSource, doc)
+        if src.feed_url in DEPRECATED_FEED_URLS and src.is_active:
+            src.is_active = False
+            src.last_failure_reason = "Deprecated/removed RSS feed (403/410)"
+        sources.append(src)
+    sources.extend(created_sources)
 
     results: list[dict] = []
     source_stats: dict = {}
@@ -258,10 +309,24 @@ def collect_all_articles(db: firestore.Client) -> tuple[list[dict], dict]:
             })
 
         if error:
+            status_code = _extract_http_status(error)
             record_source_failure(db, source, error)
-            disabled = auto_disable_if_needed(
-                db, source, max_failures=MAX_CONSECUTIVE_FAILURES
-            )
+            if status_code in (404, 410):
+                if source.consecutive_failures < MAX_CONSECUTIVE_FAILURES:
+                    source.consecutive_failures = MAX_CONSECUTIVE_FAILURES
+                    if source.id:
+                        db.collection("news_sources").document(source.id).update(
+                            {"consecutive_failures": MAX_CONSECUTIVE_FAILURES}
+                        )
+                disabled = auto_disable_if_needed(
+                    db, source, max_failures=MAX_CONSECUTIVE_FAILURES
+                )
+            elif status_code in (401, 403):
+                disabled = auto_disable_if_needed(db, source, max_failures=2)
+            else:
+                disabled = auto_disable_if_needed(
+                    db, source, max_failures=MAX_CONSECUTIVE_FAILURES
+                )
             source_stats[source.name] = {
                 "fetched": 0,
                 "failed": 1,

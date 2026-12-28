@@ -485,3 +485,338 @@ def test_prioritize_and_limit_articles_breaking_first(monkeypatch):
         "https://example.com/breaking-2",
         "https://example.com/normal-new",
     ]
+
+
+class TestM1QuotaAndReliabilityFixes:
+    def test_batch_check_uses_seen_articles_and_skips_news_articles_when_backfilled(self, db):
+        from app.services.dedup import (
+            batch_check_seen_articles,
+            clear_seen_keys_cache,
+            record_seen_article,
+            url_hash,
+        )
+
+        seen_url = "https://example.com/seen-via-direct"
+        unseen_url = "https://example.com/unseen-via-direct"
+        seen_key = url_hash(seen_url)
+
+        record_seen_article(db, seen_key, seen_key, "art-seen-1")
+        db.collection("system_state").document("seen_articles_backfill").set(
+            {"completed": True}
+        )
+        clear_seen_keys_cache()
+
+        queried_collections = []
+        original_collection = db.collection
+
+        def tracked_collection(name):
+            queried_collections.append(name)
+            return original_collection(name)
+
+        db.collection = tracked_collection
+        seen_set = batch_check_seen_articles(
+            db,
+            [
+                {"source_id": "s1", "original_url": seen_url, "raw_title": "Seen"},
+                {"source_id": "s1", "original_url": unseen_url, "raw_title": "Unseen"},
+            ],
+        )
+
+        assert seen_key in seen_set
+        assert url_hash(unseen_url) not in seen_set
+        assert "news_articles" not in queried_collections
+
+    def test_batch_check_lazy_backfills_legacy_article_when_marker_missing(self, db):
+        from app.models import ArticleStatus, NewsArticle
+        from app.services.dedup import batch_check_seen_articles, url_hash
+
+        legacy_url = "https://example.com/legacy-unbackfilled"
+        key = url_hash(legacy_url)
+        db.collection("news_articles").document("legacy-1").set(
+            NewsArticle(
+                id="legacy-1",
+                source_id="s1",
+                url_hash=key,
+                dedup_key=key,
+                original_url=legacy_url,
+                raw_title="Legacy",
+                status=ArticleStatus.PUBLISHED.value,
+            ).model_dump(exclude={"id"})
+        )
+
+        seen_set = batch_check_seen_articles(
+            db, [{"source_id": "s1", "original_url": legacy_url, "raw_title": "Legacy"}]
+        )
+        assert key in seen_set
+        assert db.collection("seen_articles").document(key).get().exists is True
+
+    def test_url_and_article_already_seen_check_seen_articles_first(self, db):
+        from app.services.dedup import (
+            article_already_seen,
+            record_seen_article,
+            url_already_seen,
+            url_hash,
+        )
+
+        url = "https://example.com/direct-point-lookup"
+        key = url_hash(url)
+        record_seen_article(db, key, key, "art-direct")
+        db.collection("system_state").document("seen_articles_backfill").set(
+            {"completed": True}
+        )
+
+        assert url_already_seen(db, url) is True
+        assert article_already_seen(db, {"source_id": "s1", "original_url": url}) is True
+        assert url_already_seen(db, "https://example.com/never-seen") is False
+
+    def test_content_already_seen_uses_recent_articles_and_content_fingerprints(self, db):
+        from app.models import ArticleStatus
+        from app.services.dedup import (
+            content_already_seen,
+            content_fingerprint,
+            record_content_fingerprint,
+        )
+
+        fp_recent = content_fingerprint("Story already in recent published memory")
+        recent = [
+            {
+                "id": "pub-1",
+                "content_fingerprint": fp_recent,
+                "status": ArticleStatus.PUBLISHED.value,
+            }
+        ]
+        assert content_already_seen(db, fp_recent, exclude_article_id="new-1", recent_articles=recent) is True
+        assert content_already_seen(db, fp_recent, exclude_article_id="pub-1", recent_articles=recent) is False
+
+        fp_active = content_fingerprint("Story stored in content_fingerprints active")
+        record_content_fingerprint(db, fp_active, "art-active", ArticleStatus.PUBLISHED.value)
+        assert content_already_seen(db, fp_active, exclude_article_id="art-other") is True
+        assert content_already_seen(db, fp_active, exclude_article_id="art-active") is False
+
+        fp_failed = content_fingerprint("Story stored in content_fingerprints failed")
+        record_content_fingerprint(db, fp_failed, "art-failed", ArticleStatus.FAILED.value)
+        assert content_already_seen(db, fp_failed) is False
+
+    def test_run_pipeline_skips_recent_published_when_no_selected_articles(self, db, monkeypatch):
+        from app.services import collector, pipeline
+
+        monkeypatch.setattr(collector, "collect_all_articles", lambda _db: ([], {}))
+        monkeypatch.setattr(pipeline, "collect_all_articles", lambda _db: ([], {}))
+
+        queried = []
+        original_collection = db.collection
+
+        def tracked_collection(name):
+            queried.append(name)
+            return original_collection(name)
+
+        db.collection = tracked_collection
+        run = pipeline.run_pipeline(db)
+
+        assert run.status == "success"
+        assert "news_articles" not in queried
+
+    def test_pipeline_writes_content_fingerprint_after_check_and_clears_on_failure(self, db, monkeypatch):
+        from app.models import ArticleStatus
+        from app.services import pipeline
+        from app.services.dedup import content_fingerprint
+
+        monkeypatch.setattr(pipeline, "find_fallback_image", lambda title: None)
+        monkeypatch.setattr(
+            pipeline,
+            "process_ai_enrichment",
+            lambda d: {**d, "summary": "Short clean summary of the test article.", "quality_score": 80.0},
+        )
+
+        body = "Unique clean body text for content fingerprint lifecycle test."
+        fp = content_fingerprint(body)
+        recent_published = []
+
+        stats1 = {}
+        pipeline._process_article(
+            db,
+            {
+                "source_id": "src-1",
+                "original_url": "https://example.com/fp-1",
+                "raw_title": "First Headline About City Transit",
+                "raw_content": body,
+                "raw_language": "en",
+            },
+            stats1,
+            seen_set=set(),
+            recent_published=recent_published,
+        )
+        assert stats1.get("auto_published") == 1
+        fp_doc = db.collection("content_fingerprints").document(fp).get().to_dict()
+        assert fp_doc["status"] == ArticleStatus.PUBLISHED.value
+        first_article_id = fp_doc["article_id"]
+        assert any(item.get("id") == first_article_id for item in recent_published)
+
+        # Duplicate content from another URL must NOT overwrite existing active fingerprint
+        stats2 = {}
+        pipeline._process_article(
+            db,
+            {
+                "source_id": "src-2",
+                "original_url": "https://example.com/fp-2",
+                "raw_title": "Second Headline Completely Different",
+                "raw_content": body,
+                "raw_language": "en",
+            },
+            stats2,
+            seen_set=set(),
+            recent_published=recent_published,
+        )
+        assert stats2.get("skipped_dedup") == 1
+        assert db.collection("content_fingerprints").document(fp).get().to_dict()["article_id"] == first_article_id
+
+        # Failing an article marks its fingerprint FAILED so retries aren't blocked
+        fail_body = "Body that fails during processing later."
+        fail_fp = content_fingerprint(fail_body)
+        monkeypatch.setattr(
+            pipeline,
+            "process_ai_enrichment",
+            lambda _d: (_ for _ in ()).throw(RuntimeError("AI error")),
+        )
+        stats3 = {}
+        pipeline._process_article(
+            db,
+            {
+                "source_id": "src-3",
+                "original_url": "https://example.com/fp-fail",
+                "raw_title": "Failing Story",
+                "raw_content": fail_body,
+                "raw_language": "en",
+            },
+            stats3,
+            seen_set=set(),
+            recent_published=[],
+        )
+        assert stats3.get("failed") == 1
+        fail_fp_doc = db.collection("content_fingerprints").document(fail_fp).get().to_dict()
+        assert fail_fp_doc["status"] == ArticleStatus.FAILED.value
+
+    def test_find_fallback_image_sends_user_agent_and_cools_down_on_403(self, monkeypatch):
+        import httpx
+        from app.services import pipeline
+
+        calls = []
+
+        def fake_get(url, params=None, headers=None, timeout=None):
+            calls.append({"url": url, "params": params, "headers": headers})
+            req = httpx.Request("GET", url)
+            resp = httpx.Response(403, request=req)
+            raise httpx.HTTPStatusError("403 Forbidden", request=req, response=resp)
+
+        monkeypatch.setattr(pipeline.httpx, "get", fake_get)
+        pipeline.clear_fallback_image_cooldown()
+
+        assert pipeline.find_fallback_image("Bengaluru Metro Expansion") is None
+        assert len(calls) == 1
+        assert "SamayaPatrikaBot/2.0" in calls[0]["headers"]["User-Agent"]
+        assert calls[0]["params"]["gsrsearch"] == "Bengaluru Metro Expansion"
+
+        # Cooldown active: second call makes zero HTTP requests
+        assert pipeline.find_fallback_image("Another Article Title") is None
+        assert len(calls) == 1
+
+        pipeline.clear_fallback_image_cooldown()
+        assert pipeline.find_fallback_image("After Cooldown Reset") is None
+        assert len(calls) == 2
+
+    def test_backfill_seen_articles_cursor_pagination_and_distinct_url_hash(self, db):
+        from scripts.backfill_seen_articles import backfill_seen_articles
+        from app.models import ArticleStatus
+        from app.services.dedup import content_fingerprint
+
+        fp_shared = content_fingerprint("Shared content body")
+        db.collection("news_articles").document("a1").set(
+            {
+                "dedup_key": "dkey-1",
+                "url_hash": "uhash-1",
+                "content_fingerprint": fp_shared,
+                "status": ArticleStatus.PUBLISHED.value,
+            }
+        )
+        db.collection("news_articles").document("a2").set(
+            {
+                "dedup_key": "dkey-2",
+                "url_hash": "dkey-2",
+                "content_fingerprint": fp_shared,
+                "status": ArticleStatus.FAILED.value,
+            }
+        )
+        db.collection("news_articles").document("a3").set(
+            {
+                "dedup_key": "",
+                "url_hash": "uhash-3",
+                "status": ArticleStatus.PUBLISHED.value,
+            }
+        )
+
+        result = backfill_seen_articles(db, batch_size=2)
+        assert result["articles_scanned"] == 3
+        assert db.collection("seen_articles").document("dkey-1").get().exists is True
+        assert db.collection("seen_articles").document("uhash-1").get().exists is True
+        assert db.collection("seen_articles").document("dkey-2").get().exists is True
+        assert db.collection("seen_articles").document("uhash-3").get().exists is True
+        assert (
+            db.collection("content_fingerprints").document(fp_shared).get().to_dict()["status"]
+            == ArticleStatus.PUBLISHED.value
+        )
+        marker = db.collection("system_state").document("seen_articles_backfill").get().to_dict()
+        assert marker["completed"] is True
+        assert marker["count"] == 3
+
+    def test_run_pipeline_attaches_provider_warnings(self, db, monkeypatch):
+        from unittest.mock import MagicMock, patch
+        import httpx
+        from app.config import settings
+        from app.services import pipeline, summarizer, translator
+
+        summarizer.clear_summarizer_cooldown()
+        translator.clear_translator_cooldowns()
+        try:
+            monkeypatch.setattr(pipeline, "collect_all_articles", lambda _db: ([], {}))
+            monkeypatch.setattr(settings, "summarizer_provider", "gemma")
+            monkeypatch.setattr(settings, "groq_api_key", "gsk_invalid")
+            monkeypatch.setattr(settings, "translation_provider", "deepl")
+            monkeypatch.setattr(settings, "deepl_api_key", "deepl_invalid:fx")
+
+            class _FakeAuthError(Exception):
+                status_code = 401
+
+            class _FakeCompletions:
+                def create(self, **kwargs):
+                    raise _FakeAuthError("401 Unauthorized")
+
+            class _FakeOpenAI:
+                def __init__(self, **kwargs):
+                    self.chat = MagicMock(completions=_FakeCompletions())
+
+            def _fake_httpx_post(url, **kwargs):
+                req = httpx.Request("POST", url)
+                if "deepl.com" in url:
+                    resp = httpx.Response(403, request=req)
+                    raise httpx.HTTPStatusError("403 Forbidden", request=req, response=resp)
+                resp = httpx.Response(429, request=req)
+                raise httpx.HTTPStatusError("429 Too Many Requests", request=req, response=resp)
+
+            with patch("openai.OpenAI", _FakeOpenAI):
+                summarizer.summarize_text(
+                    "This is a sample news article with enough words to trigger the summarizer client call."
+                )
+
+            with patch("app.services.translator.httpx.post", side_effect=_fake_httpx_post):
+                with pytest.raises(translator.TranslationError):
+                    translator.translate_to_english("ಇದು ಕನ್ನಡ ಸುದ್ದಿ ಲೇಖನವಾಗಿದೆ", "kn")
+
+            run = pipeline.run_pipeline(db)
+            warnings = run.stats.get("provider_warnings", [])
+            assert any("401" in w for w in warnings)
+            assert any("deepl" in w.lower() and "403" in w for w in warnings)
+            assert any("google_free" in w.lower() and "429" in w for w in warnings)
+        finally:
+            summarizer.clear_summarizer_cooldown()
+            translator.clear_translator_cooldowns()
+

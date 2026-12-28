@@ -138,3 +138,110 @@ def test_translate_deepl_fallback_to_google_free(mock_google, mock_deepl, monkey
     assert provider == "deepl_fallback_google"
     mock_deepl.assert_called_once()
     mock_google.assert_called_once()
+
+
+@pytest.mark.parametrize("status_code", [400, 401, 403, 404, 456, 429])
+def test_google_free_fast_fails_without_sleep_on_int_http_status(status_code, monkeypatch):
+    from app.config import settings
+    from app.services.translator import clear_translator_cooldowns
+
+    clear_translator_cooldowns()
+    monkeypatch.setattr(settings, "translation_provider", "google_free")
+
+    req = httpx.Request("POST", "https://translate.googleapis.com/translate_a/single")
+    resp = httpx.Response(status_code, request=req)
+    http_err = httpx.HTTPStatusError(f"HTTP {status_code}", request=req, response=resp)
+
+    resp_mock = MagicMock()
+    resp_mock.raise_for_status.side_effect = http_err
+
+    sleep_calls = []
+    monkeypatch.setattr("time.sleep", lambda s: sleep_calls.append(s))
+
+    with patch("httpx.post", return_value=resp_mock) as mock_post:
+        with pytest.raises(TranslationError):
+            translate_to_english("ಕನ್ನಡ ಲೇಖನ", source_lang="kn")
+
+    assert mock_post.call_count == 1
+    assert sleep_calls == []
+    clear_translator_cooldowns()
+
+
+def test_deepl_403_opens_cooldown_and_falls_back_to_google_free(monkeypatch):
+    from app.config import settings
+    from app.services.translator import clear_translator_cooldowns, get_translator_health
+
+    clear_translator_cooldowns()
+    monkeypatch.setattr(settings, "translation_provider", "deepl")
+    monkeypatch.setattr(settings, "deepl_api_key", "bad-key:fx")
+
+    req_deepl = httpx.Request("POST", "https://api-free.deepl.com/v2/translate")
+    resp_deepl = httpx.Response(403, request=req_deepl)
+    deepl_err = httpx.HTTPStatusError("403 Forbidden", request=req_deepl, response=resp_deepl)
+
+    deepl_mock = MagicMock()
+    deepl_mock.raise_for_status.side_effect = deepl_err
+
+    google_mock = MagicMock()
+    google_mock.raise_for_status.return_value = None
+    google_mock.json.return_value = [[["Google OK", "src", None, None, 3]]]
+
+    calls = {"deepl": 0, "google": 0}
+
+    def fake_post(url, **kwargs):
+        if "deepl.com" in url:
+            calls["deepl"] += 1
+            return deepl_mock
+        calls["google"] += 1
+        return google_mock
+
+    monkeypatch.setattr("time.sleep", lambda s: (_ for _ in ()).throw(AssertionError("must not sleep")))
+
+    with patch("httpx.post", side_effect=fake_post):
+        text1, prov1 = translate_to_english("ಕನ್ನಡ ಸುದ್ದಿ", source_lang="kn")
+        assert text1 == "Google OK"
+        assert prov1 == "deepl_fallback_google"
+        assert calls["deepl"] == 1
+        assert calls["google"] == 1
+
+        health = get_translator_health()
+        assert health["cooldowns"]["deepl"]["cooldown_active"] is True
+
+        # Second call skips DeepL completely during cooldown
+        text2, prov2 = translate_to_english("ಕನ್ನಡ ಸುದ್ದಿ ಎರಡು", source_lang="kn")
+        assert text2 == "Google OK"
+        assert prov2 == "deepl_fallback_google"
+        assert calls["deepl"] == 1
+        assert calls["google"] == 2
+
+    clear_translator_cooldowns()
+
+
+def test_google_429_opens_cooldown_and_skips_http_calls(monkeypatch):
+    from app.config import settings
+    from app.services.translator import clear_translator_cooldowns, get_translator_health
+
+    clear_translator_cooldowns()
+    monkeypatch.setattr(settings, "translation_provider", "google_free")
+
+    req = httpx.Request("POST", "https://translate.googleapis.com/translate_a/single")
+    resp = httpx.Response(429, request=req)
+    err = httpx.HTTPStatusError("429 Too Many Requests", request=req, response=resp)
+
+    resp_mock = MagicMock()
+    resp_mock.raise_for_status.side_effect = err
+
+    with patch("httpx.post", return_value=resp_mock) as mock_post:
+        with pytest.raises(TranslationError):
+            translate_to_english("ಕನ್ನಡ ಲೇಖನ", source_lang="kn")
+        assert mock_post.call_count == 1
+
+        health = get_translator_health()
+        assert health["cooldowns"]["google_free"]["cooldown_active"] is True
+
+        # Next call raises TranslationError immediately with 0 HTTP calls
+        with pytest.raises(TranslationError):
+            translate_to_english("ಕನ್ನಡ ಲೇಖನ ಎರಡು", source_lang="kn")
+        assert mock_post.call_count == 1
+
+    clear_translator_cooldowns()

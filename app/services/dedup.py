@@ -7,12 +7,21 @@ Deduplication utilities.
 import hashlib
 import logging
 import re
+import time
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urldefrag, urlparse, urlunparse
 
 from google.cloud import firestore
+from app.config import settings
 from app.models import ArticleStatus
 
 logger = logging.getLogger(__name__)
+
+_ACTIVE_DEDUP_STATUSES = (
+    ArticleStatus.DRAFT.value,
+    ArticleStatus.PENDING_REVIEW.value,
+    ArticleStatus.PUBLISHED.value,
+)
 
 
 def _normalize_url(url: str) -> str:
@@ -53,17 +62,80 @@ def article_dedup_key(raw_article: dict) -> str:
 
 def url_already_seen(db: firestore.Client, url: str) -> bool:
     h = url_hash(url)
-    docs = list(db.collection("news_articles").where(filter=firestore.FieldFilter("url_hash", "==", h)).limit(1).stream())
-    return len(docs) > 0
+    if not h:
+        return False
+    try:
+        seen_doc = db.collection("seen_articles").document(h).get()
+        if seen_doc.exists:
+            _remember_seen_keys({h})
+            return True
+    except Exception as exc:
+        logger.debug("seen_articles lookup failed for url_hash %s: %s", h, exc)
+
+    if _is_seen_articles_backfill_complete(db):
+        return False
+
+    docs = list(
+        db.collection("news_articles")
+        .where(filter=firestore.FieldFilter("url_hash", "==", h))
+        .limit(1)
+        .stream()
+    )
+    if docs:
+        data = docs[0].to_dict() or {}
+        _lazy_record_seen_article(db, h, data.get("url_hash") or h, docs[0].id)
+        return True
+    return False
 
 
 def article_already_seen(db: firestore.Client, raw_article: dict) -> bool:
     key = article_dedup_key(raw_article)
-    docs1 = list(db.collection("news_articles").where(filter=firestore.FieldFilter("dedup_key", "==", key)).limit(1).stream())
+    url = (raw_article.get("original_url") or "").strip()
+    u_hash = url_hash(url) if url else ""
+
+    candidates = [key]
+    if u_hash and u_hash != key:
+        candidates.append(u_hash)
+
+    try:
+        seen_ref = db.collection("seen_articles")
+        if hasattr(db, "get_all") and len(candidates) > 1:
+            seen_docs = list(db.get_all([seen_ref.document(c) for c in candidates]))
+        else:
+            seen_docs = [seen_ref.document(c).get() for c in candidates]
+        for seen_doc in seen_docs:
+            if seen_doc.exists:
+                _remember_seen_keys(set(candidates))
+                return True
+    except Exception as exc:
+        logger.debug("seen_articles lookup failed for key %s: %s", key, exc)
+
+    if _is_seen_articles_backfill_complete(db):
+        return False
+
+    docs1 = list(
+        db.collection("news_articles")
+        .where(filter=firestore.FieldFilter("dedup_key", "==", key))
+        .limit(1)
+        .stream()
+    )
     if docs1:
+        data = docs1[0].to_dict() or {}
+        _lazy_record_seen_article(db, key, data.get("url_hash") or u_hash, docs1[0].id)
         return True
-    docs2 = list(db.collection("news_articles").where(filter=firestore.FieldFilter("url_hash", "==", key)).limit(1).stream())
-    return len(docs2) > 0
+
+    lookup_hash = u_hash or key
+    docs2 = list(
+        db.collection("news_articles")
+        .where(filter=firestore.FieldFilter("url_hash", "==", lookup_hash))
+        .limit(1)
+        .stream()
+    )
+    if docs2:
+        data = docs2[0].to_dict() or {}
+        _lazy_record_seen_article(db, data.get("dedup_key") or key, lookup_hash, docs2[0].id)
+        return True
+    return False
 
 
 def _normalise_text_for_fp(text: str) -> str:
@@ -75,17 +147,77 @@ def content_fingerprint(text: str) -> str:
     return hashlib.sha256(_normalise_text_for_fp(text).encode("utf-8")).hexdigest()
 
 
+def record_content_fingerprint(
+    db: firestore.Client,
+    fingerprint: str,
+    article_id: str,
+    status: str,
+) -> None:
+    if not fingerprint or fingerprint == content_fingerprint(""):
+        return
+    db.collection("content_fingerprints").document(fingerprint).set(
+        {
+            "fingerprint": fingerprint,
+            "article_id": article_id,
+            "status": status,
+            "created_at": datetime.now(timezone.utc),
+        }
+    )
+
+
 def content_already_seen(
-    db: firestore.Client, fingerprint: str, exclude_article_id: str | None = None
+    db: firestore.Client,
+    fingerprint: str,
+    exclude_article_id: str | None = None,
+    recent_articles: list[dict] | None = None,
 ) -> bool:
-    docs = list(db.collection("news_articles")
-                .where(filter=firestore.FieldFilter("content_fingerprint", "==", fingerprint))
-                .where(filter=firestore.FieldFilter("status", "in", [ArticleStatus.DRAFT.value, ArticleStatus.PENDING_REVIEW.value, ArticleStatus.PUBLISHED.value]))
-                .limit(2 if exclude_article_id is not None else 1)
-                .stream())
-    
+    if recent_articles:
+        for item in recent_articles:
+            if not item:
+                continue
+            if item.get("content_fingerprint") != fingerprint:
+                continue
+            if item.get("status") not in _ACTIVE_DEDUP_STATUSES:
+                continue
+            item_id = item.get("id")
+            if exclude_article_id is not None and item_id == exclude_article_id:
+                continue
+            return True
+
+    try:
+        fp_doc = db.collection("content_fingerprints").document(fingerprint).get()
+        if fp_doc.exists:
+            data = fp_doc.to_dict() or {}
+            if data.get("status") in _ACTIVE_DEDUP_STATUSES:
+                if exclude_article_id is None or data.get("article_id") != exclude_article_id:
+                    return True
+            return False
+    except Exception as exc:
+        logger.debug("content_fingerprints lookup failed for %s: %s", fingerprint, exc)
+
+    if _is_seen_articles_backfill_complete(db):
+        return False
+
+    docs = list(
+        db.collection("news_articles")
+        .where(filter=firestore.FieldFilter("content_fingerprint", "==", fingerprint))
+        .where(filter=firestore.FieldFilter("status", "in", list(_ACTIVE_DEDUP_STATUSES)))
+        .limit(2 if exclude_article_id is not None else 1)
+        .stream()
+    )
+
     for doc in docs:
         if exclude_article_id is None or doc.id != exclude_article_id:
+            data = doc.to_dict() or {}
+            try:
+                record_content_fingerprint(
+                    db,
+                    fingerprint,
+                    doc.id,
+                    data.get("status", ArticleStatus.PUBLISHED.value),
+                )
+            except Exception:
+                pass
             return True
     return False
 
@@ -93,9 +225,6 @@ def content_already_seen(
 # ─────────────────────────────────────────────────────────────────────
 #  Semantic Deduplication (Cross-Source)
 # ─────────────────────────────────────────────────────────────────────
-
-from datetime import datetime, timedelta, timezone
-from app.config import settings
 
 STOPWORDS = {
     "a", "about", "above", "after", "again", "against", "all", "am", "an", "and", "any", "are", "arent", "as", "at",
@@ -218,9 +347,9 @@ def check_semantic_duplicate(
             recent_articles = existing_articles
         else:
             articles_ref = db.collection("news_articles")
-            # Query recently published articles (limit to 100 to avoid composite index requirements)
             query = (
                 articles_ref.where(filter=firestore.FieldFilter("status", "==", ArticleStatus.PUBLISHED.value))
+                .order_by("published_at", direction=firestore.Query.DESCENDING)
                 .limit(100)
             )
             recent_articles = [doc.to_dict() for doc in query.stream()]
@@ -261,43 +390,128 @@ def check_semantic_duplicate(
 
 _SEEN_KEYS_MEMORY_LIMIT = 5000
 _known_seen_keys: set[str] = set()
+_BACKFILL_MARKER_TTL_SECONDS = 300.0
+_backfill_marker_cache: dict[int, tuple[bool, float]] = {}
 
 
 def clear_seen_keys_cache() -> None:
-    """Clear the in-memory confirmed-seen dedup keys cache (useful in tests)."""
+    """Clear in-memory seen keys and backfill marker caches (useful in tests)."""
     _known_seen_keys.clear()
+    _backfill_marker_cache.clear()
 
 
-def _remember_seen_keys(keys: set[str]) -> None:
+def _remember_seen_keys(keys: set[str] | list[str]) -> None:
+    clean = {k for k in keys if k}
+    if not clean:
+        return
     if len(_known_seen_keys) >= _SEEN_KEYS_MEMORY_LIMIT:
         _known_seen_keys.clear()
-    _known_seen_keys.update(keys)
+    _known_seen_keys.update(clean)
+
+
+def remember_seen_keys(keys: set[str] | list[str]) -> None:
+    """Public helper to pre-seed confirmed-seen dedup keys in memory."""
+    _remember_seen_keys(keys)
+
+
+def _is_seen_articles_backfill_complete(db: firestore.Client) -> bool:
+    """Check system_state/seen_articles_backfill with a short TTL cache."""
+    cache_key = id(db)
+    now = time.monotonic()
+    cached = _backfill_marker_cache.get(cache_key)
+    if cached is not None:
+        completed, expires_at = cached
+        if now < expires_at:
+            return completed
+
+    completed = False
+    try:
+        marker = db.collection("system_state").document("seen_articles_backfill").get()
+        if marker.exists:
+            completed = bool((marker.to_dict() or {}).get("completed"))
+    except Exception as exc:
+        logger.debug("Failed to check seen_articles_backfill marker: %s", exc)
+        return False
+
+    _backfill_marker_cache[cache_key] = (completed, now + _BACKFILL_MARKER_TTL_SECONDS)
+    return completed
+
+
+def record_seen_article(
+    db: firestore.Client,
+    dedup_key: str,
+    url_hash_val: str | None = None,
+    article_id: str | None = None,
+) -> None:
+    """Persist direct lookup doc(s) in seen_articles and remember keys in memory."""
+    now = datetime.now(timezone.utc)
+    seen_ref = db.collection("seen_articles")
+    to_remember: set[str] = set()
+
+    if dedup_key:
+        seen_ref.document(dedup_key).set(
+            {
+                "dedup_key": dedup_key,
+                "url_hash": url_hash_val or dedup_key,
+                "article_id": article_id,
+                "created_at": now,
+            }
+        )
+        to_remember.add(dedup_key)
+
+    if url_hash_val and url_hash_val != dedup_key:
+        seen_ref.document(url_hash_val).set(
+            {
+                "dedup_key": dedup_key or url_hash_val,
+                "url_hash": url_hash_val,
+                "article_id": article_id,
+                "created_at": now,
+            }
+        )
+        to_remember.add(url_hash_val)
+
+    _remember_seen_keys(to_remember)
+
+
+def _lazy_record_seen_article(
+    db: firestore.Client,
+    dedup_key: str,
+    url_hash_val: str | None = None,
+    article_id: str | None = None,
+) -> None:
+    try:
+        record_seen_article(db, dedup_key, url_hash_val, article_id)
+    except Exception as exc:
+        logger.debug("Lazy seen_articles backfill skipped for %s: %s", dedup_key, exc)
+        _remember_seen_keys({k for k in (dedup_key, url_hash_val) if k})
 
 
 def batch_check_seen_articles(db: firestore.Client, raw_articles: list[dict]) -> set[str]:
     """
-    Given a list of raw articles to process, checks Firestore in batches of 30
-    (skipping keys already confirmed seen in memory) and returns a set of
-    dedup_keys/url_hashes that already exist in the database.
+    Check candidate raw articles against:
+    1. In-memory `_known_seen_keys` cache (0 reads)
+    2. Direct `seen_articles/{key}` point lookups via `db.get_all` (0 index scans)
+    3. Gated legacy fallback on `news_articles` (only when backfill marker is not completed),
+       lazily writing matched keys into `seen_articles`.
     """
     seen_keys: set[str] = set()
     if not raw_articles:
         return seen_keys
-        
-    # Extract all candidate keys
-    keys = []
+
+    keys: list[str] = []
+    key_to_url_hash: dict[str, str] = {}
     for raw in raw_articles:
         k = article_dedup_key(raw)
         if k:
             keys.append(k)
-            
-    # Remove duplicates in our local candidate list
-    unique_keys = list(set(keys))
+            url = (raw.get("original_url") or "").strip()
+            key_to_url_hash[k] = url_hash(url) if url else ""
+
+    unique_keys = list(dict.fromkeys(keys))
     if not unique_keys:
         return seen_keys
 
-    # Skip Firestore reads for keys already confirmed to exist in this process.
-    keys_to_query = []
+    keys_to_query: list[str] = []
     for k in unique_keys:
         if k in _known_seen_keys:
             seen_keys.add(k)
@@ -306,46 +520,74 @@ def batch_check_seen_articles(db: firestore.Client, raw_articles: list[dict]) ->
 
     if not keys_to_query:
         return seen_keys
-        
-    # Firestore 'in' query supports up to 30 elements per query.
-    # We chunk keys into groups of 30.
-    chunk_size = 30
-    articles_ref = db.collection("news_articles")
+
     newly_confirmed: set[str] = set()
-    
-    for i in range(0, len(keys_to_query), chunk_size):
-        chunk = keys_to_query[i : i + chunk_size]
+    seen_ref = db.collection("seen_articles")
+
+    # Primary check: direct document lookups in batches of 100
+    get_all_chunk_size = 100
+    for i in range(0, len(keys_to_query), get_all_chunk_size):
+        chunk = keys_to_query[i : i + get_all_chunk_size]
+        refs = [seen_ref.document(k) for k in chunk]
         try:
-            # Query 1: check if dedup_key is in the chunk
-            docs = articles_ref.where(filter=firestore.FieldFilter("dedup_key", "in", chunk)).stream()
+            docs = db.get_all(refs) if hasattr(db, "get_all") else [r.get() for r in refs]
             for doc in docs:
-                data = doc.to_dict()
-                if data:
-                    if "dedup_key" in data and data["dedup_key"]:
-                        seen_keys.add(data["dedup_key"])
-                        newly_confirmed.add(data["dedup_key"])
-                    if "url_hash" in data and data["url_hash"]:
-                        seen_keys.add(data["url_hash"])
-                        newly_confirmed.add(data["url_hash"])
-                        
-            # Query 2: only check url_hash for keys NOT already matched by dedup_key
-            unmatched = [k for k in chunk if k not in seen_keys]
-            if unmatched:
-                docs_url = articles_ref.where(filter=firestore.FieldFilter("url_hash", "in", unmatched)).stream()
-                for doc in docs_url:
-                    data = doc.to_dict()
-                    if data:
-                        if "dedup_key" in data and data["dedup_key"]:
-                            seen_keys.add(data["dedup_key"])
-                            newly_confirmed.add(data["dedup_key"])
-                        if "url_hash" in data and data["url_hash"]:
-                            seen_keys.add(data["url_hash"])
-                            newly_confirmed.add(data["url_hash"])
-        except Exception as e:
-            logger.error(f"Error in batch_check_seen_articles: {e}")
+                if not doc.exists:
+                    continue
+                seen_keys.add(doc.id)
+                newly_confirmed.add(doc.id)
+                data = doc.to_dict() or {}
+                if data.get("dedup_key"):
+                    seen_keys.add(data["dedup_key"])
+                    newly_confirmed.add(data["dedup_key"])
+                if data.get("url_hash"):
+                    seen_keys.add(data["url_hash"])
+                    newly_confirmed.add(data["url_hash"])
+        except Exception as exc:
+            logger.error("Error querying seen_articles in batch_check_seen_articles: %s", exc)
+
+    remaining_keys = [k for k in keys_to_query if k not in seen_keys]
+    if remaining_keys and not _is_seen_articles_backfill_complete(db):
+        chunk_size = 30
+        articles_ref = db.collection("news_articles")
+        for i in range(0, len(remaining_keys), chunk_size):
+            chunk = remaining_keys[i : i + chunk_size]
+            try:
+                docs = articles_ref.where(filter=firestore.FieldFilter("dedup_key", "in", chunk)).stream()
+                for doc in docs:
+                    data = doc.to_dict() or {}
+                    d_key = data.get("dedup_key") or ""
+                    u_h = data.get("url_hash") or ""
+                    if d_key:
+                        seen_keys.add(d_key)
+                        newly_confirmed.add(d_key)
+                    if u_h:
+                        seen_keys.add(u_h)
+                        newly_confirmed.add(u_h)
+                    _lazy_record_seen_article(db, d_key or u_h, u_h, doc.id)
+
+                unmatched = [
+                    k for k in chunk
+                    if k not in seen_keys and (not key_to_url_hash.get(k) or key_to_url_hash.get(k) == k)
+                ]
+                if unmatched:
+                    docs_url = articles_ref.where(filter=firestore.FieldFilter("url_hash", "in", unmatched)).stream()
+                    for doc in docs_url:
+                        data = doc.to_dict() or {}
+                        d_key = data.get("dedup_key") or ""
+                        u_h = data.get("url_hash") or ""
+                        if d_key:
+                            seen_keys.add(d_key)
+                            newly_confirmed.add(d_key)
+                        if u_h:
+                            seen_keys.add(u_h)
+                            newly_confirmed.add(u_h)
+                        _lazy_record_seen_article(db, d_key or u_h, u_h, doc.id)
+            except Exception as exc:
+                logger.error("Error in batch_check_seen_articles legacy fallback: %s", exc)
 
     if newly_confirmed:
         _remember_seen_keys(newly_confirmed)
-            
+
     return seen_keys
 

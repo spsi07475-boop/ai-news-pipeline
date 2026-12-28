@@ -160,12 +160,72 @@ def archive_articles_to_github(articles: list[dict], *, cutoff: datetime) -> Opt
     return last_url
 
 
-BACKUP_MAX_DOCS_PER_COLLECTION = 500
+BACKUP_MAX_DOCS_PER_COLLECTION = 250
 BACKUP_ORDER_FIELDS = {
     "news_articles": "created_at",
     "review_queue": "created_at",
     "pipeline_runs": "started_at",
 }
+
+
+def _iter_exception_chain(exc: BaseException):
+    seen: set[int] = set()
+    cur: BaseException | None = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        yield cur
+        cur = cur.__cause__ or cur.__context__
+
+
+def _is_index_precondition_error(exc: Exception) -> bool:
+    """Return True ONLY for missing-index FailedPrecondition errors, never 429/quota/timeouts."""
+    try:
+        from google.api_core import exceptions as gcp_exceptions
+        non_index_types = (gcp_exceptions.ResourceExhausted, gcp_exceptions.DeadlineExceeded)
+        index_type = gcp_exceptions.FailedPrecondition
+    except Exception:
+        non_index_types = ()
+        index_type = None
+
+    for item in _iter_exception_chain(exc):
+        if isinstance(item, TimeoutError) or (non_index_types and isinstance(item, non_index_types)):
+            return False
+        name = item.__class__.__name__.lower()
+        msg = str(item).lower()
+        if (
+            "resourceexhausted" in name
+            or "deadlineexceeded" in name
+            or "timeouterror" in name
+            or "429" in msg
+            or "quota" in msg
+            or "resource_exhausted" in msg
+            or "timeout" in msg
+            or "timed out" in msg
+        ):
+            return False
+
+    for item in _iter_exception_chain(exc):
+        if index_type is not None and isinstance(item, index_type):
+            return True
+        name = item.__class__.__name__.lower()
+        msg = str(item).lower()
+        if "failedprecondition" in name or "failed_precondition" in msg or "index" in msg:
+            return True
+
+    return False
+
+
+def _validate_backup_payload(backup_data: object) -> dict:
+    """Validate that backup_data is complete before attempting any remote upload."""
+    if not isinstance(backup_data, dict):
+        raise ValueError("Invalid backup payload: expected dict.")
+    metadata = backup_data.get("_metadata")
+    if not isinstance(metadata, dict) or not isinstance(metadata.get("collections"), list):
+        raise ValueError("Invalid backup payload: missing _metadata.")
+    for col_name in BACKUP_COLLECTIONS:
+        if not isinstance(backup_data.get(col_name), list):
+            raise ValueError(f"Invalid backup payload: missing collection '{col_name}'.")
+    return backup_data
 
 
 def build_firestore_backup_payload(max_docs_per_collection: int = BACKUP_MAX_DOCS_PER_COLLECTION) -> dict:
@@ -193,6 +253,8 @@ def build_firestore_backup_payload(max_docs_per_collection: int = BACKUP_MAX_DOC
                     .stream()
                 )
             except Exception as exc:
+                if not _is_index_precondition_error(exc):
+                    raise
                 logger.warning(
                     "Ordered backup query failed for %s (%s); falling back to bounded query.",
                     col_name,
@@ -228,8 +290,8 @@ def backup_firestore_to_drive():
         return
         
     try:
+        backup_data = _validate_backup_payload(build_firestore_backup_payload())
         drive_service = get_drive_service()
-        backup_data = build_firestore_backup_payload()
         json_data = json.dumps(backup_data, default=str).encode('utf-8')
         
         now_str = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
@@ -270,7 +332,7 @@ def backup_firestore_to_github() -> Optional[str]:
         return None
         
     try:
-        backup_data = build_firestore_backup_payload()
+        backup_data = _validate_backup_payload(build_firestore_backup_payload())
         now_str = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
         filename = f"firestore_backup_{now_str}.json"
         file_url = _upload_json_to_github(

@@ -11,6 +11,8 @@ Providers (TRANSLATION_PROVIDER in .env)
 """
 
 import logging
+import threading
+import time
 from typing import Optional
 
 import httpx
@@ -19,6 +21,73 @@ from langdetect import LangDetectException, detect
 from app.config import settings
 
 logger = logging.getLogger(__name__)
+
+_TRANSLATOR_AUTH_COOLDOWN_SECONDS = 3600  # 1 hour
+_TRANSLATOR_RATE_LIMIT_COOLDOWN_SECONDS = 900  # 15 minutes
+_NON_RETRYABLE_HTTP_STATUSES = frozenset({400, 401, 403, 404, 456})
+
+_translator_lock = threading.Lock()
+_provider_cooldowns: dict[str, tuple[float, str]] = {}
+_provider_last_errors: dict[str, str] = {}
+
+
+def clear_translator_cooldowns() -> None:
+    """Reset in-memory per-provider translation cooldowns (for tests/recovery)."""
+    with _translator_lock:
+        _provider_cooldowns.clear()
+        _provider_last_errors.clear()
+
+
+def _is_provider_in_cooldown(provider: str) -> bool:
+    now = time.monotonic()
+    with _translator_lock:
+        entry = _provider_cooldowns.get(provider)
+        if not entry:
+            return False
+        until, _ = entry
+        if until > now:
+            return True
+        _provider_cooldowns.pop(provider, None)
+        return False
+
+
+def _trip_provider_cooldown(provider: str, seconds: int, reason: str, error_msg: str) -> bool:
+    """Record provider cooldown; returns True if this call newly opened the cooldown."""
+    now = time.monotonic()
+    with _translator_lock:
+        existing = _provider_cooldowns.get(provider)
+        already_active = existing is not None and existing[0] > now
+        _provider_cooldowns[provider] = (now + seconds, reason)
+        _provider_last_errors[provider] = error_msg
+        return not already_active
+
+
+def get_translator_health() -> dict:
+    """Return per-provider translator cooldown health without network or DB calls."""
+    now = time.monotonic()
+    with _translator_lock:
+        cooldowns: dict[str, dict] = {}
+        expired: list[str] = []
+        for prov, (until, reason) in _provider_cooldowns.items():
+            remaining = until - now
+            if remaining > 0:
+                cooldowns[prov] = {
+                    "cooldown_active": True,
+                    "cooldown_remaining_seconds": int(remaining),
+                    "reason": reason,
+                    "last_error": _provider_last_errors.get(prov),
+                }
+            else:
+                expired.append(prov)
+        for prov in expired:
+            _provider_cooldowns.pop(prov, None)
+
+        return {
+            "provider": settings.translation_provider,
+            "status": "degraded" if cooldowns else "ok",
+            "cooldowns": cooldowns,
+            "last_errors": dict(_provider_last_errors),
+        }
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -94,6 +163,17 @@ def chunk_text(text: str) -> list[str]:
 # ─────────────────────────────────────────────────────────────────────
 
 
+def _http_status_code(exc: Exception) -> int | None:
+    resp = getattr(exc, "response", None)
+    status = getattr(resp, "status_code", None)
+    if isinstance(status, int):
+        return status
+    direct_status = getattr(exc, "status_code", None)
+    if isinstance(direct_status, int):
+        return direct_status
+    return None
+
+
 def _translate_google_free(text: str, source_lang: str) -> str:
     url = "https://translate.googleapis.com/translate_a/single"
     params = {"client": "gtx", "sl": source_lang, "tl": "en", "dt": "t"}
@@ -108,10 +188,37 @@ def _translate_google_free(text: str, source_lang: str) -> str:
                 part[0] for part in resp_data[0] if isinstance(part, list) and part[0]
             ).strip()
         except Exception as exc:
+            status_code = _http_status_code(exc)
+            if isinstance(status_code, int):
+                if status_code == 429:
+                    newly_opened = _trip_provider_cooldown(
+                        "google_free",
+                        _TRANSLATOR_RATE_LIMIT_COOLDOWN_SECONDS,
+                        "rate_limit_429",
+                        f"HTTP 429: {exc}",
+                    )
+                    if newly_opened:
+                        logger.warning(
+                            "[TRANSLATOR RATE LIMIT] google_free returned HTTP 429; cooling down for 15m"
+                        )
+                    raise TranslationError(
+                        f"Google free translation rate-limited (HTTP 429): {exc}"
+                    ) from exc
+                if status_code in _NON_RETRYABLE_HTTP_STATUSES:
+                    with _translator_lock:
+                        _provider_last_errors["google_free"] = f"HTTP {status_code}: {exc}"
+                    logger.error(
+                        "[TRANSLATOR CLIENT ERROR] google_free returned HTTP %d: %s",
+                        status_code,
+                        exc,
+                    )
+                    raise TranslationError(
+                        f"Google free translation failed with HTTP {status_code}: {exc}"
+                    ) from exc
+
             logger.warning("Google free translation attempt %d failed: %s", attempt, exc)
             if attempt == 3:
                 raise TranslationError(f"Google free translation failed after 3 attempts: {exc}") from exc
-            import time
             time.sleep(1)
     return text
 
@@ -139,10 +246,47 @@ def _translate_deepl(text: str, source_lang: str) -> str:
             resp.raise_for_status()
             return resp.json()["translations"][0]["text"]
         except Exception as exc:
+            status_code = _http_status_code(exc)
+            if isinstance(status_code, int):
+                if status_code in (401, 403, 456):
+                    newly_opened = _trip_provider_cooldown(
+                        "deepl",
+                        _TRANSLATOR_AUTH_COOLDOWN_SECONDS,
+                        f"auth_quota_{status_code}",
+                        f"HTTP {status_code}: {exc}",
+                    )
+                    if newly_opened:
+                        logger.error(
+                            "[TRANSLATOR AUTH/QUOTA ERROR] DeepL returned HTTP %d — check DEEPL_API_KEY / plan quota",
+                            status_code,
+                        )
+                    raise TranslationError(
+                        f"DeepL translation failed with HTTP {status_code}: {exc}"
+                    ) from exc
+                if status_code == 429:
+                    newly_opened = _trip_provider_cooldown(
+                        "deepl",
+                        _TRANSLATOR_RATE_LIMIT_COOLDOWN_SECONDS,
+                        "rate_limit_429",
+                        f"HTTP 429: {exc}",
+                    )
+                    if newly_opened:
+                        logger.warning(
+                            "[TRANSLATOR RATE LIMIT] DeepL returned HTTP 429; cooling down for 15m"
+                        )
+                    raise TranslationError(
+                        f"DeepL translation rate-limited (HTTP 429): {exc}"
+                    ) from exc
+                if status_code in _NON_RETRYABLE_HTTP_STATUSES:
+                    with _translator_lock:
+                        _provider_last_errors["deepl"] = f"HTTP {status_code}: {exc}"
+                    raise TranslationError(
+                        f"DeepL translation failed with HTTP {status_code}: {exc}"
+                    ) from exc
+
             logger.warning("DeepL translation attempt %d failed: %s", attempt, exc)
             if attempt == 3:
                 raise TranslationError(f"DeepL translation failed after 3 attempts: {exc}") from exc
-            import time
             time.sleep(1)
     return text
 
@@ -150,7 +294,7 @@ def _translate_deepl(text: str, source_lang: str) -> str:
 def _translate_openai(text: str, source_lang: str) -> str:
     try:
         from openai import OpenAI
-        client = OpenAI(api_key=settings.openai_api_key)
+        client = OpenAI(api_key=settings.openai_api_key, max_retries=0)
     except Exception as exc:
         raise TranslationError(f"Failed to initialize OpenAI client: {exc}") from exc
 
@@ -179,10 +323,30 @@ def _translate_openai(text: str, source_lang: str) -> str:
             content = response.choices[0].message.content
             return content.strip() if content else ""
         except Exception as exc:
+            status_code = _http_status_code(exc)
+            if isinstance(status_code, int):
+                if status_code in (401, 403):
+                    _trip_provider_cooldown(
+                        "openai",
+                        _TRANSLATOR_AUTH_COOLDOWN_SECONDS,
+                        f"auth_error_{status_code}",
+                        f"HTTP {status_code}: {exc}",
+                    )
+                    raise TranslationError(f"OpenAI translation auth error (HTTP {status_code}): {exc}") from exc
+                if status_code == 429:
+                    _trip_provider_cooldown(
+                        "openai",
+                        _TRANSLATOR_RATE_LIMIT_COOLDOWN_SECONDS,
+                        "rate_limit_429",
+                        f"HTTP 429: {exc}",
+                    )
+                    raise TranslationError(f"OpenAI translation rate-limited (HTTP 429): {exc}") from exc
+                if status_code in _NON_RETRYABLE_HTTP_STATUSES:
+                    raise TranslationError(f"OpenAI translation failed (HTTP {status_code}): {exc}") from exc
+
             logger.warning("OpenAI translation attempt %d failed: %s", attempt, exc)
             if attempt == 3:
                 raise TranslationError(f"OpenAI translation failed after 3 attempts: {exc}") from exc
-            import time
             time.sleep(1)
     return text
 
@@ -217,22 +381,46 @@ def translate_to_english(
     active_provider = provider
     for chunk in chunks:
         if active_provider == "deepl":
-            try:
-                translated_chunks.append(_translate_deepl(chunk, lang))
-            except Exception as exc:
-                logger.warning("DeepL translation failed, falling back to Google Translate: %s", exc)
+            if _is_provider_in_cooldown("deepl"):
+                if _is_provider_in_cooldown("google_free"):
+                    raise TranslationError("Translation skipped: DeepL and google_free are in cooldown.")
                 translated_chunks.append(_translate_google_free(chunk, lang))
                 active_provider = "google_free"
                 provider = "deepl_fallback_google"
+            else:
+                try:
+                    translated_chunks.append(_translate_deepl(chunk, lang))
+                except Exception as exc:
+                    logger.warning("DeepL translation failed, falling back to Google Translate: %s", exc)
+                    if _is_provider_in_cooldown("google_free"):
+                        raise TranslationError(
+                            f"DeepL failed ({exc}) and google_free is in cooldown."
+                        ) from exc
+                    translated_chunks.append(_translate_google_free(chunk, lang))
+                    active_provider = "google_free"
+                    provider = "deepl_fallback_google"
         elif active_provider == "openai":
-            try:
-                translated_chunks.append(_translate_openai(chunk, lang))
-            except Exception as exc:
-                logger.warning("OpenAI translation failed, falling back to Google Translate: %s", exc)
+            if _is_provider_in_cooldown("openai"):
+                if _is_provider_in_cooldown("google_free"):
+                    raise TranslationError("Translation skipped: OpenAI and google_free are in cooldown.")
                 translated_chunks.append(_translate_google_free(chunk, lang))
                 active_provider = "google_free"
                 provider = "openai_fallback_google"
+            else:
+                try:
+                    translated_chunks.append(_translate_openai(chunk, lang))
+                except Exception as exc:
+                    logger.warning("OpenAI translation failed, falling back to Google Translate: %s", exc)
+                    if _is_provider_in_cooldown("google_free"):
+                        raise TranslationError(
+                            f"OpenAI failed ({exc}) and google_free is in cooldown."
+                        ) from exc
+                    translated_chunks.append(_translate_google_free(chunk, lang))
+                    active_provider = "google_free"
+                    provider = "openai_fallback_google"
         elif active_provider == "google_free":
+            if _is_provider_in_cooldown("google_free"):
+                raise TranslationError("Translation skipped: google_free is in cooldown.")
             translated_chunks.append(_translate_google_free(chunk, lang))
         else:
             logger.error("Unknown translation provider: %s", active_provider)

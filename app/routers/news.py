@@ -47,6 +47,7 @@ _firestore_cooldown_until: float = 0.0
 _FIRESTORE_COOLDOWN_SECONDS = 60
 _snapshot_lock = threading.Lock()
 _SNAPSHOT_CACHE_KEY = "news:snapshot:published"
+_SOURCES_CACHE_KEY = "news:sources"
 _MISSING_SLUG_TTL_SECONDS = 300
 _MISSING_SLUG_MAX_ENTRIES = 500
 _missing_slugs: dict[str, float] = {}
@@ -85,6 +86,33 @@ def _serialize_source_doc(doc) -> dict:
     return model_from_doc(NewsSource, doc).model_dump(mode="json")
 
 
+def _sources_cache_key(db: firestore.Client) -> str:
+    return _daily_public_cache_key(f"{_SOURCES_CACHE_KEY}:{id(db)}")
+
+
+def _get_serialized_sources_map(db: firestore.Client) -> dict[str, dict]:
+    cache_key = _sources_cache_key(db)
+    cached = get_public_cache(cache_key)
+    if isinstance(cached, dict):
+        return cached
+
+    snapshot_cached = get_public_cache(_daily_public_cache_key(_SNAPSHOT_CACHE_KEY))
+    if isinstance(snapshot_cached, dict) and isinstance(snapshot_cached.get("sources"), dict):
+        set_public_cache(cache_key, snapshot_cached["sources"])
+        return snapshot_cached["sources"]
+
+    source_docs = query_to_list_with_timeout(db.collection("news_sources"))
+    serialized_sources: dict[str, dict] = {}
+    for doc in source_docs:
+        try:
+            serialized_sources[doc.id] = _serialize_source_doc(doc)
+        except Exception as doc_exc:
+            logger.warning("Skipping malformed source doc %s in snapshot: %s", doc.id, doc_exc)
+
+    set_public_cache(cache_key, serialized_sources)
+    return serialized_sources
+
+
 def _get_published_snapshot(
     db: firestore.Client,
     endpoint: str,
@@ -95,7 +123,7 @@ def _get_published_snapshot(
     article details, and live-status) filter this one snapshot in memory,
     cutting Firestore reads by 90%+ and preventing concurrent cache stampedes.
     """
-    global _firestore_cooldown_until
+    global _firestore_cooldown_until, _sources_cache
     scoped_key = _daily_public_cache_key(_SNAPSHOT_CACHE_KEY)
 
     def _deserialize(payload: dict) -> tuple[list[NewsArticle], dict[str, NewsSource]]:
@@ -129,7 +157,7 @@ def _get_published_snapshot(
                 .order_by("published_at", direction=firestore.Query.DESCENDING)
                 .limit(settings.public_news_query_limit)
             )
-            source_docs = query_to_list_with_timeout(db.collection("news_sources"))
+            serialized_sources = _get_serialized_sources_map(db)
 
             serialized_articles = []
             for doc in article_docs:
@@ -138,19 +166,14 @@ def _get_published_snapshot(
                 except Exception as doc_exc:
                     logger.warning("Skipping malformed article doc %s in snapshot: %s", doc.id, doc_exc)
 
-            serialized_sources = {}
-            for doc in source_docs:
-                try:
-                    serialized_sources[doc.id] = _serialize_source_doc(doc)
-                except Exception as doc_exc:
-                    logger.warning("Skipping malformed source doc %s in snapshot: %s", doc.id, doc_exc)
-
             payload = {
                 "articles": serialized_articles,
                 "sources": serialized_sources,
             }
             set_public_cache(scoped_key, payload)
-            return _deserialize(payload)
+            articles, sources = _deserialize(payload)
+            _sources_cache = (time(), sources)
+            return articles, sources
         except (GoogleAPICallError, QueryTimeoutError, TimeoutError, Exception) as exc:
             _firestore_cooldown_until = time() + _FIRESTORE_COOLDOWN_SECONDS
             _log_firestore_unavailable(endpoint, exc)
@@ -208,15 +231,11 @@ def _with_public_cache(key: str, endpoint: str, build: Callable[[], object], fal
 
 def _get_sources_map(db: firestore.Client) -> dict[str, NewsSource]:
     global _sources_cache
-    if _sources_cache:
-        cached_at, sources = _sources_cache
-        if time() - cached_at <= max(settings.public_news_cache_ttl_seconds, 0):
-            return sources
-
-    sources = {}
-    docs = query_to_list_with_timeout(db.collection("news_sources"))
-    for doc in docs:
-        sources[doc.id] = model_from_doc(NewsSource, doc)
+    serialized = _get_serialized_sources_map(db)
+    sources = {
+        sid: NewsSource.model_validate(sdata)
+        for sid, sdata in serialized.items()
+    }
     _sources_cache = (time(), sources)
     return sources
 

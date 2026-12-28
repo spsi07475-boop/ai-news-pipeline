@@ -153,3 +153,81 @@ def test_batch_check_seen_articles_caches_confirmed_keys(db):
     second = batch_check_seen_articles(db, [raw])
     assert key in second
     clear_seen_keys_cache()
+
+
+def test_recover_stale_pipeline_runs_limits_query_to_50(monkeypatch):
+    captured = {}
+
+    class QueryStub:
+        def limit(self, n):
+            captured["limit"] = n
+            return self
+
+        def stream(self, timeout=None):
+            return []
+
+    class CollectionStub:
+        def where(self, *args, **kwargs):
+            return QueryStub()
+
+    class DbStub:
+        def collection(self, name):
+            captured["collection"] = name
+            return CollectionStub()
+
+    assert _recover_stale_pipeline_runs(DbStub()) == 0
+    assert captured == {"collection": "pipeline_runs", "limit": 50}
+
+
+def test_scheduler_quota_pause_blocks_listener_writes_and_ping_db(db, monkeypatch):
+    from types import SimpleNamespace
+    from google.api_core.exceptions import ResourceExhausted
+    from app.services import scheduler as sched_mod
+
+    sched_mod.clear_firestore_quota_pause()
+    monkeypatch.setattr(sched_mod, "get_firestore_client", lambda: db)
+    monkeypatch.setattr(sched_mod.settings, "github_backup_repo", "owner/repo")
+    monkeypatch.setattr(sched_mod.settings, "github_backup_token", "token")
+
+    ping_calls = {"count": 0}
+    monkeypatch.setattr(sched_mod, "ping_db", lambda: ping_calls.__setitem__("count", ping_calls["count"] + 1) or True)
+
+    watermark_calls = {"count": 0}
+    monkeypatch.setattr(
+        sched_mod,
+        "_record_job_watermark",
+        lambda *args, **kwargs: watermark_calls.__setitem__("count", watermark_calls["count"] + 1),
+    )
+
+    monkeypatch.setattr(
+        sched_mod,
+        "backup_firestore_to_github",
+        lambda: (_ for _ in ()).throw(ResourceExhausted("429 Quota exceeded")),
+    )
+
+    with pytest.raises(ResourceExhausted):
+        sched_mod._scheduled_backup()
+
+    # Watermark write and failed scheduler_logs write must have been skipped
+    assert watermark_calls["count"] == 0
+    logs = list(db.collection("scheduler_logs").stream())
+    assert [d.to_dict().get("status") for d in logs] == ["started"]
+    assert sched_mod._is_firestore_quota_paused() is True
+
+    # Simulate APScheduler listener firing on EVENT_JOB_ERROR: must NOT write to Firestore
+    sched_mod._scheduler_listener(
+        SimpleNamespace(
+            job_id="database_backup",
+            exception=ResourceExhausted("429 Quota exceeded"),
+            scheduled_run_time=None,
+            code=0,
+        )
+    )
+    assert len(list(db.collection("scheduler_logs").stream())) == 1
+
+    # Subsequent job readiness checks must skip ping_db while quota pause is active
+    ping_before = ping_calls["count"]
+    assert sched_mod._database_ready_for_job("news_pipeline") is False
+    assert ping_calls["count"] == ping_before
+
+    sched_mod.clear_firestore_quota_pause()

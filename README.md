@@ -85,19 +85,26 @@ http://localhost,https://localhost,capacitor://localhost
 When you publish a separate browser/PWA frontend, replace or extend that list
 with the exact frontend domain.
 
-Before the first deploy, fill these Render environment variables:
+Before the first deploy, verify and fill these Render environment variables:
 
 - `FIREBASE_PROJECT_ID`
 - `FIREBASE_CLIENT_EMAIL`
 - `FIREBASE_PRIVATE_KEY`
-- `DEEPL_API_KEY` when `TRANSLATION_PROVIDER=deepl`
-- `GROQ_API_KEY` when `SUMMARIZER_PROVIDER=gemma`
+- `TRANSLATION_PROVIDER` — default `google_free` (no API key required); set to `deepl` only with an active DeepL key
+- `DEEPL_API_KEY` — required when `TRANSLATION_PROVIDER=deepl` (if Render logs show DeepL `403 Forbidden`, verify key/plan quota or switch `TRANSLATION_PROVIDER=google_free`)
+- `GROQ_API_KEY` — required when `SUMMARIZER_PROVIDER=gemma` (if Render logs show Groq `401 Unauthorized`, rotate/update `GROQ_API_KEY` in the Render dashboard; local extractive fallback keeps the pipeline running in the meantime)
 - `GITHUB_BACKUP_TOKEN`
-
 
 Render should expose the API over HTTPS. After deployment, verify:
 
 ```text
+HEAD /live -> 200 OK
+GET  /health -> 200 OK
+GET  /api/v1/news/ -> 200 OK
+```
+
+```text
+https://<your-render-service>.onrender.com/live
 https://<your-render-service>.onrender.com/health
 https://<your-render-service>.onrender.com/api/v1/news/
 ```
@@ -199,8 +206,39 @@ The daily `database_cleanup` job deletes old pipeline runs, old review queue
 entries, and stale unpublished articles. Cleanup statistics are logged and
 written to `scheduler_logs`.
 
-### Firestore indexes
+### Firestore Enterprise Edition indexes
 
-Firestore may request composite indexes for combined `where` plus `order_by`
-queries. In production, follow the Firebase console index-creation links if a
-query returns an index error.
+This service targets **Cloud Firestore Enterprise Edition** (`database_id="default"` in `app/database.py`), which creates **zero automatic single-field indexes** by default. Unindexed `where`, `in`, and `order_by` queries silently execute full-collection scans and bill Read units for every scanned document.
+
+Index definitions for all 6 composite and 17 single-field queries are tracked in `firebase.json` and `firestore.indexes.json`:
+
+1. **Verify the Firestore database ID** before deploying indexes:
+
+   ```bash
+   firebase firestore:databases:list
+   ```
+
+   Confirm whether your Enterprise database ID is `"default"` (matching `app/database.py`) or `"(default)"`, and update `"firestore.database"` in `firebase.json` if needed.
+
+2. **Deploy indexes with Firebase CLI** and wait until all 23 indexes show `Enabled`:
+
+   ```bash
+   firebase deploy --only firestore:indexes
+   firebase firestore:indexes --database=default
+   ```
+
+   Alternatively, you can create the composite and single-field indexes defined in `firestore.indexes.json` via `gcloud`:
+
+   ```bash
+   gcloud firestore indexes composite create --database=default --collection-group=<collection> --field-config=field-path=<field>,order=<ascending|descending>
+   ```
+
+### Dedup backfill (one-time)
+
+Before enabling scheduled pipeline traffic after deploying indexes, run the one-time cursor-paginated backfill script so existing `news_articles` are indexed in `seen_articles` (by `dedup_key` and `url_hash`) and `content_fingerprints`:
+
+```bash
+python scripts/backfill_seen_articles.py
+```
+
+The script uses `order_by("__name__")` + `start_after` pagination, is idempotent, and writes `system_state/seen_articles_backfill` (`completed: true`) so `batch_check_seen_articles` and `content_already_seen` use O(1) document-ID lookups instead of scanning `news_articles`.

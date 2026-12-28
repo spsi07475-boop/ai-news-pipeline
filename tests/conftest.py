@@ -6,6 +6,8 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.database import get_db
 import app.main as main_module
+from app.services.dedup import clear_seen_keys_cache
+from app.services.pipeline import clear_fallback_image_cooldown
 from app.services.public_cache import clear_public_news_cache
 
 COLLECTION_MAPPING = {
@@ -106,12 +108,31 @@ class MockQuery:
 
     def order_by(self, field, direction=None) -> 'MockQuery':
         reverse = "DESCENDING" in str(direction)
-        sorted_items = sorted(
-            self._data.items(),
-            key=lambda item: (item[1].get(field) is None, item[1].get(field)),
-            reverse=reverse,
-        )
+        if field == "__name__":
+            sorted_items = sorted(
+                self._data.items(),
+                key=lambda item: item[0],
+                reverse=reverse,
+            )
+        else:
+            sorted_items = sorted(
+                self._data.items(),
+                key=lambda item: (item[1].get(field) is None, item[1].get(field)),
+                reverse=reverse,
+            )
         return MockQuery(dict(sorted_items), self.collection_name, self._source_data)
+
+    def select(self, field_paths) -> 'MockQuery':
+        return MockQuery(self._data, self.collection_name, self._source_data)
+
+    def start_after(self, doc_or_values) -> 'MockQuery':
+        doc_id = getattr(doc_or_values, "id", doc_or_values)
+        keys = list(self._data.keys())
+        if doc_id in keys:
+            idx = keys.index(doc_id)
+            sliced = {k: self._data[k] for k in keys[idx + 1:]}
+            return MockQuery(sliced, self.collection_name, self._source_data)
+        return MockQuery(self._data, self.collection_name, self._source_data)
 
     def limit(self, num) -> 'MockQuery':
         limited = {k: self._data[k] for k in list(self._data.keys())[:num]}
@@ -153,6 +174,9 @@ class MockCollection:
     def order_by(self, field, direction=None) -> MockQuery:
         return MockQuery(self._db_data[self.name], self.name).order_by(field, direction)
 
+    def select(self, field_paths) -> MockQuery:
+        return MockQuery(self._db_data[self.name], self.name).select(field_paths)
+
     def limit(self, num) -> MockQuery:
         return MockQuery(self._db_data[self.name], self.name).limit(num)
 
@@ -172,6 +196,30 @@ class MockCollection:
         return CountQuery()
 
 
+class MockWriteBatch:
+    def __init__(self):
+        self._ops = []
+
+    def set(self, ref, data):
+        self._ops.append(("set", ref, data))
+
+    def update(self, ref, data):
+        self._ops.append(("update", ref, data))
+
+    def delete(self, ref):
+        self._ops.append(("delete", ref, None))
+
+    def commit(self):
+        for op, ref, data in self._ops:
+            if op == "set":
+                ref.set(data)
+            elif op == "update":
+                ref.update(data)
+            elif op == "delete":
+                ref.delete()
+        self._ops.clear()
+
+
 class DualMock:
     def __init__(self):
         self._data = {}
@@ -180,6 +228,13 @@ class DualMock:
     # --- FIRESTORE INTERFACE ---
     def collection(self, name):
         return MockCollection(name, self._data)
+
+    def get_all(self, references, field_paths=None, transaction=None):
+        for ref in references:
+            yield ref.get()
+
+    def batch(self):
+        return MockWriteBatch()
 
     def transaction(self):
         return self
@@ -273,14 +328,27 @@ class DualMock:
         return Q(self)
 
 
+@pytest.fixture(autouse=True)
+def _reset_pipeline_caches():
+    clear_seen_keys_cache()
+    clear_fallback_image_cooldown()
+    yield
+    clear_seen_keys_cache()
+    clear_fallback_image_cooldown()
+
+
 @pytest.fixture
 def db():
+    clear_seen_keys_cache()
+    clear_fallback_image_cooldown()
     return DualMock()
 
 @pytest.fixture
 def client(db, monkeypatch):
     from app.config import settings
     clear_public_news_cache()
+    clear_seen_keys_cache()
+    clear_fallback_image_cooldown()
     monkeypatch.setattr(settings, "api_key", "")
     monkeypatch.setattr(settings, "admin_auth_required", False)
     app.dependency_overrides[get_db] = lambda: db
@@ -289,3 +357,5 @@ def client(db, monkeypatch):
         yield c
     app.dependency_overrides.clear()
     clear_public_news_cache()
+    clear_seen_keys_cache()
+    clear_fallback_image_cooldown()

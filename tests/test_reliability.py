@@ -480,3 +480,123 @@ class TestSourcesEndpointFields:
         assert sources_by_name["Active HS Test"]["health_status"] == "active"
         assert sources_by_name["Degraded HS Test"]["health_status"] == "degraded"
         assert sources_by_name["Disabled HS Test"]["health_status"] == "disabled"
+
+
+class TestM1CollectorOptimizationsAndHttpHandling:
+    def test_collect_all_articles_streams_news_sources_once(self, db, monkeypatch):
+        from app.services import collector
+
+        stream_calls = 0
+        original_collection = db.collection
+
+        def wrapped_collection(name):
+            col = original_collection(name)
+            if name == "news_sources":
+                orig_stream = col.stream
+
+                def counted_stream():
+                    nonlocal stream_calls
+                    stream_calls += 1
+                    return orig_stream()
+
+                col.stream = counted_stream
+            return col
+
+        monkeypatch.setattr(db, "collection", wrapped_collection)
+        monkeypatch.setattr(collector, "_fetch_feed", lambda _src: ([], None))
+
+        collector.collect_all_articles(db)
+        assert stream_calls == 1
+
+    def test_seed_sources_auto_disables_deprecated_feeds(self, db):
+        from app.services.collector import DEPRECATED_FEED_URLS, seed_sources_if_empty
+
+        dep_url = next(iter(DEPRECATED_FEED_URLS))
+        src = _make_source(db, name="Deprecated Feed", feed_url=dep_url, is_active=True)
+        db.commit()
+
+        seed_sources_if_empty(db)
+        db.refresh(src)
+        assert src.is_active is False
+        assert "Deprecated" in (src.last_failure_reason or "")
+
+    @pytest.mark.parametrize("status_code", [410, 404])
+    def test_http_410_and_404_immediately_disable_source(self, db, status_code):
+        from app.services import collector
+        from app.services.monitoring import MAX_CONSECUTIVE_FAILURES
+
+        src = _make_source(db, name=f"Dead {status_code}", feed_url=f"https://dead.test/{status_code}")
+        db.commit()
+
+        with patch.object(
+            collector,
+            "_fetch_feed",
+            return_value=([], f"HTTP {status_code} fetching {src.feed_url}"),
+        ):
+            _, stats = collector.collect_all_articles(db)
+
+        db.refresh(src)
+        assert src.is_active is False
+        assert src.consecutive_failures == MAX_CONSECUTIVE_FAILURES
+        assert stats[src.name]["auto_disabled"] is True
+
+    def test_http_403_extended_cooldown_and_fast_disable(self, db):
+        from app.services import collector
+
+        src = _make_source(db, name="Blocked 403", feed_url="https://blocked.test/rss")
+        db.commit()
+
+        with patch.object(
+            collector,
+            "_fetch_feed",
+            return_value=([], f"HTTP 403 fetching {src.feed_url}"),
+        ):
+            collector.collect_all_articles(db)
+
+        db.refresh(src)
+        assert src.is_active is True
+        assert src.consecutive_failures == 1
+        # Even 6 hours later, 12h extended cooldown still skips fetch
+        src.last_failure_at = datetime.now(timezone.utc) - timedelta(hours=6)
+        assert collector._should_fetch(src) is False
+
+        # Second 403 fast-tracks auto-disable
+        src.last_failure_at = datetime.now(timezone.utc) - timedelta(hours=13)
+        db.collection("news_sources").document(src.id).update({"last_failure_at": src.last_failure_at})
+        with patch.object(
+            collector,
+            "_fetch_feed",
+            return_value=([], f"HTTP 403 fetching {src.feed_url}"),
+        ):
+            _, stats = collector.collect_all_articles(db)
+
+        db.refresh(src)
+        assert src.is_active is False
+        assert stats[src.name]["auto_disabled"] is True
+
+    def test_fetch_feed_uses_compliant_user_agent_and_logs_403(self, monkeypatch, caplog):
+        import httpx
+        from app.services import collector
+
+        captured_headers = {}
+
+        def fake_get(url, timeout=15, follow_redirects=True, headers=None):
+            captured_headers.update(headers or {})
+            req = httpx.Request("GET", url)
+            resp = httpx.Response(403, request=req)
+            raise httpx.HTTPStatusError("403 Forbidden", request=req, response=resp)
+
+        monkeypatch.setattr(collector.httpx, "get", fake_get)
+        src = NewsSource(
+            id="s-403",
+            name="Test403",
+            domain="test403.com",
+            feed_url="https://test403.com/rss",
+        )
+        articles, err = collector._fetch_feed(src)
+
+        assert articles == []
+        assert err is not None and err.startswith("HTTP 403")
+        assert "SamayaPatrikaBot/2.0" in captured_headers.get("User-Agent", "")
+        assert "[SOURCE BLOCKED]" in caplog.text
+

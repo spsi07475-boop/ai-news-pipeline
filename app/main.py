@@ -120,7 +120,7 @@ app.include_router(notification.router, prefix="/api/v1/notifications")
 _health_cache: tuple[float, HealthResponse] | None = None
 
 
-@app.get("/health", response_model=HealthResponse, tags=["Health"])
+@app.api_route("/health", methods=["GET", "HEAD"], response_model=HealthResponse, tags=["Health"])
 def health_check() -> HealthResponse:
     global _health_cache
     if _health_cache:
@@ -153,7 +153,7 @@ def health_check() -> HealthResponse:
     return response
 
 
-@app.get("/live", tags=["Health"])
+@app.api_route("/live", methods=["GET", "HEAD"], tags=["Health"])
 def live_check() -> dict:
     return {"status": "ok", "version": "2.0.0"}
 
@@ -166,7 +166,7 @@ def verify_api_key(api_key: str = Security(api_key_header)) -> str:
     return api_key
 
 
-@app.get("/", include_in_schema=False)
+@app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
 def root() -> dict:
     return {
         "service": settings.app_name,

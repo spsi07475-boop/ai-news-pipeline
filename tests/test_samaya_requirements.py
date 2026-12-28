@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from app.models import ArticleStatus, NewsArticle, NewsSource
-from app.services.collector import seed_sources_if_empty
+from app.services.collector import DEPRECATED_FEED_URLS, seed_sources_if_empty
 
 
 def _article(source_id: str, index: int, language: str = "en") -> NewsArticle:
@@ -52,9 +52,11 @@ def test_default_sources_are_added_without_duplicates(db):
     db.commit()
     seed_sources_if_empty(db)
     sources = [doc.to_dict() for doc in db.collection("news_sources").stream()]
-    assert any(source.get("name") == "Udayavani" for source in sources)
+    assert any(source.get("name") == "Prajavani" for source in sources)
+    assert any(source.get("name") == "Suvarna News" for source in sources)
     feed_urls = [source.get("feed_url") for source in sources]
     assert len(feed_urls) == len(set(feed_urls))
+    assert not any(url in DEPRECATED_FEED_URLS for url in feed_urls)
     assert not any(source.get("domain") == "suddimahiti.com" for source in sources)
 
 

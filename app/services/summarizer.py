@@ -7,11 +7,45 @@ Now supports Gemma via Groq/OpenAI compatible APIs.
 
 import logging
 import re
+import threading
+import time
 from typing import Optional
 
 from app.config import settings
 
 logger = logging.getLogger(__name__)
+
+_SUMMARIZER_AUTH_COOLDOWN_SECONDS = 3600  # 1 hour
+_SUMMARIZER_RATE_LIMIT_COOLDOWN_SECONDS = 600  # 10 minutes
+_summarizer_lock = threading.Lock()
+_summarizer_cooldown_until: float = 0.0
+_summarizer_last_error: str | None = None
+_summarizer_cooldown_reason: str | None = None
+
+
+def clear_summarizer_cooldown() -> None:
+    """Reset in-memory summarizer circuit breaker state (for tests/recovery)."""
+    global _summarizer_cooldown_until, _summarizer_last_error, _summarizer_cooldown_reason
+    with _summarizer_lock:
+        _summarizer_cooldown_until = 0.0
+        _summarizer_last_error = None
+        _summarizer_cooldown_reason = None
+
+
+def get_summarizer_health() -> dict:
+    """Return current summarizer circuit breaker health without extra network/DB calls."""
+    now = time.monotonic()
+    with _summarizer_lock:
+        remaining = max(0.0, _summarizer_cooldown_until - now)
+        active = remaining > 0
+        return {
+            "provider": settings.summarizer_provider,
+            "status": "degraded" if active else "ok",
+            "cooldown_active": active,
+            "cooldown_remaining_seconds": int(remaining) if active else 0,
+            "reason": _summarizer_cooldown_reason if active else None,
+            "last_error": _summarizer_last_error,
+        }
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -136,24 +170,42 @@ def _extractive_summarize(text: str, max_words: int) -> str:
 # ─────────────────────────────────────────────────────────────────────
 
 
+def _extract_http_status(exc: Exception) -> int | None:
+    status = getattr(exc, "status_code", None)
+    if isinstance(status, int):
+        return status
+    resp = getattr(exc, "response", None)
+    resp_status = getattr(resp, "status_code", None)
+    if isinstance(resp_status, int):
+        return resp_status
+    return None
+
+
 def _api_summarize(text: str, max_words: int, provider: str) -> str:
+    global _summarizer_cooldown_until, _summarizer_last_error, _summarizer_cooldown_reason
+
+    now = time.monotonic()
+    with _summarizer_lock:
+        if _summarizer_cooldown_until > now:
+            return _extractive_summarize(text, max_words)
+
+    gemma_key = settings.groq_api_key or settings.gemma_api_key
+    if provider == "gemma" and not gemma_key:
+        return _extractive_summarize(text, max_words)
+
     try:
         from openai import OpenAI
 
-        gemma_key = settings.groq_api_key or settings.gemma_api_key
         if provider == "gemma":
             client = OpenAI(
                 api_key=gemma_key or "mock_key",
                 base_url=settings.gemma_api_base,
+                max_retries=0,
             )
             model = settings.gemma_model
         else:
-            client = OpenAI(api_key=settings.openai_api_key)
+            client = OpenAI(api_key=settings.openai_api_key, max_retries=0)
             model = settings.openai_model
-
-        # If running a mock/local without real keys but the client requires them
-        if provider == "gemma" and not gemma_key:
-            return _extractive_summarize(text, max_words)
 
         response = client.chat.completions.create(
             model=model,
@@ -183,11 +235,64 @@ def _api_summarize(text: str, max_words: int, provider: str) -> str:
         content = response.choices[0].message.content
         return content.strip() if content else ""
     except Exception as exc:
-        logger.warning(
-            "%s summarisation failed: %s – falling back to local.",
-            provider.title(),
-            exc,
+        status_code = _extract_http_status(exc)
+        exc_name = exc.__class__.__name__
+        err_str = str(exc)
+        is_auth = (
+            status_code in (401, 403)
+            or exc_name in ("AuthenticationError", "PermissionDeniedError")
+            or ("401" in err_str and "unauthorized" in err_str.lower())
+            or ("403" in err_str and "forbidden" in err_str.lower())
         )
+        is_rate_limit = (
+            status_code == 429
+            or exc_name == "RateLimitError"
+            or "429" in err_str
+            or "rate limit" in err_str.lower()
+        )
+
+        if is_auth:
+            fail_now = time.monotonic()
+            with _summarizer_lock:
+                already_cooling = _summarizer_cooldown_until > fail_now
+                _summarizer_cooldown_until = fail_now + _SUMMARIZER_AUTH_COOLDOWN_SECONDS
+                _summarizer_cooldown_reason = f"auth_error_{status_code or 401}"
+                _summarizer_last_error = (
+                    f"{provider.title()} auth/permission error (HTTP {status_code or '401/403'}): {err_str}"
+                )
+            if not already_cooling:
+                if provider == "gemma":
+                    logger.error(
+                        "[SUMMARIZER AUTH ERROR] Groq/Gemma rejected credentials (HTTP %s). "
+                        "Check GROQ_API_KEY / GEMMA_API_KEY in Render environment. Using local extractive fallback.",
+                        status_code or "401/403",
+                    )
+                else:
+                    logger.error(
+                        "[SUMMARIZER AUTH ERROR] OpenAI rejected credentials (HTTP %s). "
+                        "Check OPENAI_API_KEY in Render environment. Using local extractive fallback.",
+                        status_code or "401/403",
+                    )
+        elif is_rate_limit:
+            fail_now = time.monotonic()
+            with _summarizer_lock:
+                already_cooling = _summarizer_cooldown_until > fail_now
+                _summarizer_cooldown_until = fail_now + _SUMMARIZER_RATE_LIMIT_COOLDOWN_SECONDS
+                _summarizer_cooldown_reason = "rate_limit_429"
+                _summarizer_last_error = f"{provider.title()} rate limited (HTTP 429): {err_str}"
+            if not already_cooling:
+                logger.warning(
+                    "[SUMMARIZER RATE LIMIT] %s returned HTTP 429; cooling down for 10m and using local extractive fallback.",
+                    provider.title(),
+                )
+        else:
+            with _summarizer_lock:
+                _summarizer_last_error = f"{provider.title()} error: {err_str}"
+            logger.warning(
+                "%s summarisation failed: %s – falling back to local.",
+                provider.title(),
+                exc,
+            )
         return _extractive_summarize(text, max_words)
 
 

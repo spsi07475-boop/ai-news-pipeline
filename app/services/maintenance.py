@@ -5,6 +5,8 @@ Database maintenance tasks for production retention and health checks using Fire
 from __future__ import annotations
 
 import logging
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -13,10 +15,28 @@ from google.cloud import firestore
 from app.models import ArticleStatus, PipelineRun
 from app.services.firestore_utils import model_from_doc
 from app.config import settings
-from app.services.backup import archive_articles_to_github
+from app.services.backup import _is_index_precondition_error, archive_articles_to_github
 from app.services.public_cache import clear_public_news_cache
 
 logger = logging.getLogger(__name__)
+
+_health_cache_lock = threading.Lock()
+_health_cache: dict[int, tuple[float, Any, dict[str, Any]]] = {}
+_HEALTH_CACHE_MAX_ENTRIES = 16
+
+
+def clear_database_health_cache() -> None:
+    with _health_cache_lock:
+        _health_cache.clear()
+
+
+def _health_cache_ttl_seconds() -> int:
+    raw = getattr(settings, "firestore_health_cache_seconds", 300)
+    try:
+        ttl = int(raw)
+    except (TypeError, ValueError):
+        ttl = 300
+    return max(60, min(300, ttl))
 
 PIPELINE_RUN_RETENTION_DAYS = 90
 REVIEW_QUEUE_RETENTION_DAYS = 180
@@ -78,6 +98,8 @@ def archive_old_published_articles(
         ).limit(batch_limit)
         docs = list(ordered_query.stream())
     except Exception as exc:
+        if not _is_index_precondition_error(exc):
+            raise
         logger.warning(
             "Ordered archive query failed (composite index may be missing); "
             "falling back to bounded unordered query: %s",
@@ -111,6 +133,7 @@ def archive_old_published_articles(
         doc.reference.delete()
         result["deleted"] += 1
     clear_public_news_cache()
+    clear_database_health_cache()
     logger.info("Archived and removed older published news: %s", result)
     return result
 
@@ -190,10 +213,21 @@ def cleanup_old_records(
         stats["pipeline_runs_deleted"] += 1
 
     logger.info("Database cleanup completed: %s", stats)
+    clear_database_health_cache()
     return stats
 
 
 def get_database_health(db: firestore.Client) -> dict[str, Any]:
+    now = time.monotonic()
+    ttl = _health_cache_ttl_seconds()
+    cache_key = id(db)
+    with _health_cache_lock:
+        cached = _health_cache.get(cache_key)
+        if cached is not None:
+            cached_at, cached_db, cached_payload = cached
+            if cached_db is db and (now - cached_at) < ttl:
+                return dict(cached_payload)
+
     last_run = None
     try:
         docs = list(db.collection("pipeline_runs").order_by("started_at", direction=firestore.Query.DESCENDING).limit(1).stream())
@@ -223,7 +257,7 @@ def get_database_health(db: firestore.Client) -> dict[str, Any]:
     except Exception:
         pass
 
-    return {
+    payload: dict[str, Any] = {
         "database_status": "ok" if db_ok else "degraded",
         "article_count": article_count,
         "queue_count": queue_count,
@@ -235,3 +269,17 @@ def get_database_health(db: firestore.Client) -> dict[str, Any]:
         } if last_run else None,
         "database_size_estimate_bytes": None, # Cannot easily estimate for firestore
     }
+
+    with _health_cache_lock:
+        # Prune expired entries and bound cache size
+        expired_keys = [
+            k for k, (ts, _, _) in _health_cache.items() if (now - ts) >= ttl
+        ]
+        for k in expired_keys:
+            _health_cache.pop(k, None)
+        if len(_health_cache) >= _HEALTH_CACHE_MAX_ENTRIES and cache_key not in _health_cache:
+            oldest_key = min(_health_cache, key=lambda k: _health_cache[k][0])
+            _health_cache.pop(oldest_key, None)
+        _health_cache[cache_key] = (now, db, dict(payload))
+
+    return payload

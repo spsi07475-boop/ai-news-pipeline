@@ -179,3 +179,164 @@ def test_archive_failure_preserves_old_published_news(db, monkeypatch):
         pass
 
     assert db.collection("news_articles").document("old").get().exists
+
+
+def test_backup_max_docs_per_collection_is_250():
+    assert backup.BACKUP_MAX_DOCS_PER_COLLECTION == 250
+
+
+def test_build_backup_payload_429_does_not_trigger_fallback_scan(monkeypatch):
+    from google.api_core.exceptions import ResourceExhausted
+
+    stream_calls = {"ordered": 0, "unordered": 0}
+
+    class OrderedQuery:
+        def limit(self, n):
+            return self
+
+        def stream(self):
+            stream_calls["ordered"] += 1
+            raise ResourceExhausted("429 Quota exceeded")
+
+    class CollectionStub:
+        def order_by(self, *args, **kwargs):
+            return OrderedQuery()
+
+        def limit(self, n):
+            stream_calls["unordered"] += 1
+            raise AssertionError("429 error must never trigger unordered fallback scan")
+
+    class DbStub:
+        def collection(self, name):
+            return CollectionStub()
+
+    monkeypatch.setattr(backup, "get_firestore_client", lambda: DbStub())
+
+    try:
+        backup.build_firestore_backup_payload()
+        assert False, "ResourceExhausted should propagate"
+    except ResourceExhausted:
+        pass
+
+    assert stream_calls["ordered"] == 1
+    assert stream_calls["unordered"] == 0
+
+
+def test_build_backup_payload_falls_back_only_on_index_precondition(monkeypatch):
+    from google.api_core.exceptions import FailedPrecondition
+    from types import SimpleNamespace
+
+    stream_calls = {"ordered": 0, "unordered": 0}
+
+    class OrderedQuery:
+        def limit(self, n):
+            return self
+
+        def stream(self):
+            stream_calls["ordered"] += 1
+            raise FailedPrecondition("The query requires an index")
+
+    class UnorderedQuery:
+        def stream(self):
+            stream_calls["unordered"] += 1
+            return [SimpleNamespace(id="doc-1", to_dict=lambda: {"title": "Fallback"})]
+
+    class CollectionStub:
+        def order_by(self, *args, **kwargs):
+            return OrderedQuery()
+
+        def limit(self, n):
+            return UnorderedQuery()
+
+    class DbStub:
+        def collection(self, name):
+            return CollectionStub()
+
+    monkeypatch.setattr(backup, "get_firestore_client", lambda: DbStub())
+
+    payload = backup.build_firestore_backup_payload()
+    assert len(payload["news_articles"]) == 1
+    assert stream_calls["ordered"] == 3  # news_articles, review_queue, pipeline_runs
+    assert stream_calls["unordered"] == 4  # 3 fallbacks + news_sources
+
+
+def test_backup_to_github_and_drive_validate_payload_before_upload(monkeypatch):
+    monkeypatch.setattr(backup.settings, "github_backup_repo", "owner/repo")
+    monkeypatch.setattr(backup.settings, "github_backup_token", "token")
+    monkeypatch.setattr(backup.settings, "google_drive_folder_id", "folder-1")
+
+    monkeypatch.setattr(backup, "build_firestore_backup_payload", lambda: {"_metadata": {"collections": []}})
+    monkeypatch.setattr(
+        backup,
+        "_upload_json_to_github",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("GitHub upload must not run for invalid payload")),
+    )
+    monkeypatch.setattr(
+        backup,
+        "get_drive_service",
+        lambda: (_ for _ in ()).throw(AssertionError("Drive service must not run for invalid payload")),
+    )
+
+    for fn in (backup.backup_firestore_to_github, backup.backup_firestore_to_drive):
+        try:
+            fn()
+            assert False, "Expected ValueError on invalid backup payload"
+        except ValueError:
+            pass
+
+
+def test_archive_old_published_articles_does_not_fallback_on_429(monkeypatch):
+    from google.api_core.exceptions import ResourceExhausted
+
+    calls = {"unordered": 0}
+
+    class OrderedQuery:
+        def limit(self, n):
+            return self
+
+        def stream(self):
+            raise ResourceExhausted("429 Quota exceeded")
+
+    class BaseQuery:
+        def order_by(self, *args, **kwargs):
+            return OrderedQuery()
+
+        def limit(self, n):
+            calls["unordered"] += 1
+            raise AssertionError("Unordered fallback must not execute on 429")
+
+    class CollectionStub:
+        def where(self, *args, **kwargs):
+            return BaseQuery()
+
+    class DbStub:
+        def collection(self, name):
+            return CollectionStub()
+
+    try:
+        maintenance.archive_old_published_articles(DbStub())
+        assert False, "ResourceExhausted should propagate"
+    except ResourceExhausted:
+        pass
+
+    assert calls["unordered"] == 0
+
+
+def test_get_database_health_uses_ttl_cache(db, monkeypatch):
+    maintenance.clear_database_health_cache()
+    monkeypatch.setattr(maintenance.settings, "firestore_health_cache_seconds", 120)
+
+    db.collection("news_articles").document("a1").set({"status": "published"})
+    first = maintenance.get_database_health(db)
+    assert first["article_count"] == 1
+
+    # Add another article; cached result should still report 1 within TTL
+    db.collection("news_articles").document("a2").set({"status": "published"})
+    second = maintenance.get_database_health(db)
+    assert second["article_count"] == 1
+
+    # After clearing cache, count updates to 2
+    maintenance.clear_database_health_cache()
+    third = maintenance.get_database_health(db)
+    assert third["article_count"] == 2
+    maintenance.clear_database_health_cache()

@@ -58,7 +58,7 @@ def get_dashboard_metrics(db: firestore.Client = Depends(get_db)):
         docs = list(
             db.collection("pipeline_runs")
             .order_by("started_at", direction=firestore.Query.DESCENDING)
-            .limit(200)
+            .limit(50)
             .stream()
         )
         total_runs = len(docs)
@@ -1232,7 +1232,7 @@ def list_audit_logs(
     docs = list(
         db.collection("admin_audit_logs")
         .order_by("created_at", direction=firestore.Query.DESCENDING)
-        .limit(400)
+        .limit(100)
         .stream()
     )
     items = []
@@ -1352,9 +1352,7 @@ def broadcast_notification(
     return _serialize_article_doc(broadcast_id, record)
 
 
-# ── Auto-backup trigger ────────────────────────────────────────────────────────
-# Called after article operations when the collection is growing large.
-_BACKUP_THRESHOLD = 500  # trigger a GitHub backup when published articles exceed this
+# ── Admin fallback helpers ────────────────────────────────────────────────────
 _ADMIN_BACKUP_CACHE_TTL_SECONDS = 900
 _admin_backup_cache: tuple[datetime, dict] | None = None
 
@@ -1534,45 +1532,6 @@ def _live_feed_articles_for_admin(page: int, page_size: int) -> dict | None:
     )
 
 
-_BACKUP_CHECK_INTERVAL_SECONDS = 1800
-_last_backup_check_at: datetime | None = None
-
-
-def _maybe_trigger_backup(db: firestore.Client) -> None:
-    """Throttled fire-and-forget backup check so GET /admin/articles stays fast."""
-    global _last_backup_check_at
-    now = datetime.now(timezone.utc)
-    if (
-        _last_backup_check_at is not None
-        and (now - _last_backup_check_at).total_seconds() < _BACKUP_CHECK_INTERVAL_SECONDS
-    ):
-        return
-    _last_backup_check_at = now
-
-    import threading
-
-    def _run_check() -> None:
-        try:
-            count_docs = list(
-                db.collection("news_articles")
-                  .where(filter=firestore.FieldFilter("status", "==", "published"))
-                  .limit(_BACKUP_THRESHOLD + 1)
-                  .stream()
-            )
-            if len(count_docs) > _BACKUP_THRESHOLD:
-                from app.services.backup import backup_firestore_to_github
-                logger.info(
-                    "Article count (%d) exceeded threshold (%d). Triggering auto-backup to GitHub.",
-                    len(count_docs),
-                    _BACKUP_THRESHOLD,
-                )
-                backup_firestore_to_github()
-        except Exception as exc:
-            logger.warning("Auto-backup check failed (non-critical): %s", exc)
-
-    threading.Thread(target=_run_check, name="auto-backup-check", daemon=True).start()
-
-
 @router.get("/articles")
 def list_admin_articles(
     page: int = Query(default=1, ge=1),
@@ -1602,15 +1561,15 @@ def list_admin_articles(
         is_pinned is not None,
     ])
     try:
-        fetch_limit = max(page * page_size + 60, 500 if has_filters else 240)
-        fetch_limit = min(fetch_limit, 800)
+        fetch_limit = max(page * page_size + 40, 250 if has_filters else 120)
+        fetch_limit = min(fetch_limit, 400)
 
         if normalized_status == ArticleStatus.DELETED.value:
             # Query only trashed items without compound index
             docs = list(
                 db.collection("news_articles")
                 .where(filter=firestore.FieldFilter("status", "==", ArticleStatus.DELETED.value))
-                .limit(500)
+                .limit(fetch_limit)
                 .stream()
             )
             docs.sort(
@@ -1688,8 +1647,6 @@ def list_admin_articles(
         start = (page - 1) * page_size
         end = start + page_size
         page_items = filtered[start:end]
-
-        _maybe_trigger_backup(db)
 
         return {
             "total": total,
