@@ -245,3 +245,57 @@ def test_google_429_opens_cooldown_and_skips_http_calls(monkeypatch):
         assert mock_post.call_count == 1
 
     clear_translator_cooldowns()
+
+
+def test_auto_fallback_chain_deepl_openai_groq_google(monkeypatch):
+    from app.config import settings
+    from app.services import translator
+
+    translator.clear_translator_cooldowns()
+    monkeypatch.setattr(settings, "translation_provider", "auto")
+    monkeypatch.setattr(settings, "deepl_api_key", "deepl-key:fx")
+    monkeypatch.setattr(settings, "openai_api_key", "openai-key")
+    monkeypatch.setattr(settings, "groq_api_key", "groq-key")
+
+    order = []
+
+    def fail_deepl(chunk, lang):
+        order.append("deepl")
+        raise TranslationError("deepl down")
+
+    def fail_openai(chunk, lang):
+        order.append("openai")
+        raise TranslationError("openai down")
+
+    def ok_groq(chunk, lang):
+        order.append("groq")
+        return "Groq translation"
+
+    def fail_if_called_google(chunk, lang):
+        order.append("google_free")
+        return "Google translation"
+
+    monkeypatch.setattr(translator, "_translate_deepl", fail_deepl)
+    monkeypatch.setattr(translator, "_translate_openai", fail_openai)
+    monkeypatch.setattr(translator, "_translate_groq", ok_groq)
+    monkeypatch.setattr(translator, "_translate_google_free", fail_if_called_google)
+
+    text, used = translator.translate_to_english("ಕನ್ನಡ ಲೇಖನ", source_lang="kn")
+    assert text == "Groq translation"
+    assert used == "groq"
+    assert order == ["deepl", "openai", "groq"]
+
+    # When groq also fails, falls through to google_free
+    order.clear()
+
+    def fail_groq(chunk, lang):
+        order.append("groq")
+        raise TranslationError("groq down")
+
+    monkeypatch.setattr(translator, "_translate_groq", fail_groq)
+    text2, used2 = translator.translate_to_english("ಕನ್ನಡ ಲೇಖನ", source_lang="kn")
+    assert text2 == "Google translation"
+    assert used2 == "google_free"
+    assert order == ["deepl", "openai", "groq", "google_free"]
+
+    translator.clear_translator_cooldowns()

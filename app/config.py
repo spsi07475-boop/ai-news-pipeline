@@ -75,7 +75,7 @@ class Settings(BaseSettings):
     news_timezone: str = "Asia/Kolkata"
 
     # ── Translation ────────────────────────────────────────────────
-    translation_provider: Literal["google_free", "deepl", "openai"] = "google_free"
+    translation_provider: Literal["auto", "deepl", "openai", "groq", "google_free"] = "auto"
     deepl_api_key: str = ""
 
     # ── AI Processing & Summarisation ──────────────────────────────
