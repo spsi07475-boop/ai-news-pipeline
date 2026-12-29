@@ -279,9 +279,10 @@ def list_backups():
         
     backups = []
     for item in data:
-        if item.get("type") == "file" and item.get("name").endswith(".json"):
+        name = str(item.get("name") or "")
+        if item.get("type") == "file" and (name.endswith(".json") or name.endswith(".json.gz")):
             backups.append({
-                "name": item.get("name"),
+                "name": name,
                 "size": item.get("size"),
                 "download_url": item.get("download_url"),
                 "html_url": item.get("html_url")
@@ -407,7 +408,11 @@ def get_backup(filename: str):
     data = resp.json()
     content_b64 = data.get("content", "")
     try:
-        content = base64.b64decode(content_b64).decode('utf-8')
+        raw_bytes = base64.b64decode(content_b64)
+        if filename.endswith(".gz"):
+            import gzip
+            raw_bytes = gzip.decompress(raw_bytes)
+        content = raw_bytes.decode("utf-8")
         return json.loads(content)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to decode backup content: {e}")

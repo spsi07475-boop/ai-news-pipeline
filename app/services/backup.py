@@ -5,6 +5,7 @@ Google Drive Backup service.
 """
 
 import json
+import gzip
 import logging
 from datetime import datetime, timezone
 import io
@@ -50,13 +51,15 @@ def _upload_json_to_github(
     path: str,
     message: str,
     sha: str | None = None,
+    compress: bool = False,
 ) -> Optional[str]:
     if not settings.github_backup_repo or not settings.github_backup_token:
         raise ValueError("GitHub backup repository or token not set.")
 
-    encoded_content = base64.b64encode(
-        json.dumps(payload_data, default=str, indent=2, ensure_ascii=False).encode("utf-8")
-    ).decode("utf-8")
+    raw_bytes = json.dumps(payload_data, default=str, indent=2, ensure_ascii=False).encode("utf-8")
+    if compress:
+        raw_bytes = gzip.compress(raw_bytes, compresslevel=9)
+    encoded_content = base64.b64encode(raw_bytes).decode("utf-8")
     repo = settings.github_backup_repo
     branch = settings.github_backup_branch or "main"
     url = f"https://api.github.com/repos/{repo}/contents/{path}"
@@ -348,7 +351,10 @@ def _prune_old_github_backups(keep: int = GITHUB_BACKUP_KEEP_LATEST) -> int:
             for item in items
             if item.get("type") == "file"
             and str(item.get("name", "")).startswith("firestore_backup_")
-            and str(item.get("name", "")).endswith(".json")
+            and (
+                str(item.get("name", "")).endswith(".json")
+                or str(item.get("name", "")).endswith(".json.gz")
+            )
         ],
         key=lambda item: item["name"],
         reverse=True,
@@ -383,11 +389,12 @@ def backup_firestore_to_github() -> Optional[str]:
     try:
         backup_data = _validate_backup_payload(build_firestore_backup_payload())
         now_str = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-        filename = f"firestore_backup_{now_str}.json"
+        filename = f"firestore_backup_{now_str}.json.gz"
         file_url = _upload_json_to_github(
             backup_data,
             path=f"backups/{filename}",
             message=f"database backup: {filename}",
+            compress=True,
         )
         logger.info(f"Backup uploaded to GitHub successfully: {file_url}")
         try:
