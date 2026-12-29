@@ -205,6 +205,18 @@ def _process_article(
         article.original_language = detected_language
         article.title_en = clean_title if detected_language == "en" else None
         article.content_en = clean_content if detected_language == "en" else None
+        if detected_language == "kn":
+            article.title_kn = clean_title
+            article.content_kn = clean_content
+            kn_body = (clean_content or "").strip()
+            if len(kn_body) > 280:
+                cut = kn_body[:280]
+                last_space = cut.rfind(" ")
+                if last_space > 140:
+                    cut = cut[:last_space]
+                article.summary_kn = f"{cut.rstrip('.,;:!? ')}…"
+            else:
+                article.summary_kn = kn_body or clean_title
         translated = {
             **data,
             "title_en": article.title_en,
@@ -315,12 +327,39 @@ def _published_timestamp(raw_dict: dict) -> float:
     return 0.0
 
 
+_LOCAL_COASTAL_TERMS = (
+    "mangaluru", "mangalore", "udupi", "dakshina kannada", "karavali",
+    "coastal karnataka", "manipal", "malpe", "kundapura", "karkala",
+    "bantwal", "puttur", "sullia", "belthangady", "beltangady",
+    "moodbidri", "moodabidri", "surathkal", "mulki", "ullal",
+    "kaup", "kapu", "brahmavar", "byndoor", "hebri", "padubidri",
+    "kollur", "kateel", "dharmasthala", "kukke", "subrahmanya",
+    "subramanya", "deralakatte", "panambur", "vittla", "kasaragod",
+    "ಮಂಗಳೂರು", "ಉಡುಪಿ", "ದಕ್ಷಿಣ ಕನ್ನಡ", "ಕರಾವಳಿ", "ಮಣಿಪಾಲ",
+    "ಮಲ್ಪೆ", "ಕುಂದಾಪುರ", "ಕಾರ್ಕಳ", "ಬಂಟ್ವಾಳ", "ಪುತ್ತೂರು",
+    "ಸುಳ್ಯ", "ಬೆಳ್ತಂಗಡಿ", "ಮೂಡುಬಿದಿರೆ", "ಸುರತ್ಕಲ್", "ಮುಲ್ಕಿ",
+    "ಉಳ್ಳಾಲ", "ಕಾಪು", "ಬ್ರಹ್ಮಾವರ", "ಬೈಂದೂರು", "ಹೆಬ್ರಿ",
+    "ಪಡುಬಿದ್ರಿ", "ಕೊಲ್ಲೂರು", "ಕಟೀಲು", "ಧರ್ಮಸ್ಥಳ", "ಕುಕ್ಕೆ",
+)
+
+
+def _is_local_coastal_raw(raw_dict: dict) -> bool:
+    source_name = str(raw_dict.get("source_name") or "").lower()
+    if any(local_src in source_name for local_src in ("mangaluru", "mangalore", "coastaldigest")):
+        return True
+    url = str(raw_dict.get("original_url") or "").lower()
+    if any(dom in url for dom in ("mangalorean.com", "coastaldigest.com", "cities/mangalore")):
+        return True
+    blob = f"{raw_dict.get('raw_title') or ''} {raw_dict.get('raw_content') or ''}".lower()
+    return any(term in blob for term in _LOCAL_COASTAL_TERMS)
+
+
 def _prioritize_and_limit_articles(
     raw_articles: list[dict],
     seen_set: set[str],
     stats: dict,
 ) -> list[dict]:
-    """Filter already-seen items, sort breaking news first, and apply the per-run cap."""
+    """Filter already-seen items, prioritize breaking & local Mangaluru/Udupi news, and apply cap."""
     unseen: list[dict] = []
     batch_seen: set[str] = set()
 
@@ -338,6 +377,7 @@ def _prioritize_and_limit_articles(
     unseen.sort(
         key=lambda item: (
             1 if detect_breaking(item.get("raw_title") or "", item.get("raw_content") or "") else 0,
+            1 if _is_local_coastal_raw(item) else 0,
             _published_timestamp(item),
         ),
         reverse=True,
@@ -345,8 +385,23 @@ def _prioritize_and_limit_articles(
 
     limit = getattr(settings, "max_articles_per_run", 30)
     if limit and limit > 0 and len(unseen) > limit:
-        stats["skipped_limit"] = len(unseen) - limit
-        return unseen[:limit]
+        # Reserve up to 10 slots per run for Mangaluru/Udupi/coastal articles so
+        # high-volume national feeds never crowd out local stories.
+        local_items = [item for item in unseen if _is_local_coastal_raw(item)]
+        reserved = local_items[: min(10, limit)]
+        reserved_ids = {id(item) for item in reserved}
+        remaining = [item for item in unseen if id(item) not in reserved_ids]
+        selected = reserved + remaining[: limit - len(reserved)]
+        selected.sort(
+            key=lambda item: (
+                1 if detect_breaking(item.get("raw_title") or "", item.get("raw_content") or "") else 0,
+                1 if _is_local_coastal_raw(item) else 0,
+                _published_timestamp(item),
+            ),
+            reverse=True,
+        )
+        stats["skipped_limit"] = len(unseen) - len(selected)
+        return selected
     return unseen
 
 

@@ -259,6 +259,47 @@ def _is_effectively_pinned(article: NewsArticle) -> bool:
     return pinned_until > datetime.now(timezone.utc)
 
 
+_LOCAL_COASTAL_SOURCES = frozenset({
+    "the hindu mangaluru",
+    "coastaldigest",
+    "mangalorean",
+})
+
+_LOCAL_COASTAL_TERMS = (
+    "mangaluru", "mangalore", "udupi", "dakshina kannada", "karavali",
+    "coastal karnataka", "manipal", "malpe", "kundapura", "karkala",
+    "bantwal", "puttur", "sullia", "belthangady", "beltangady",
+    "moodbidri", "moodabidri", "surathkal", "mulki", "ullal",
+    "kaup", "kapu", "brahmavar", "byndoor", "hebri", "padubidri",
+    "kollur", "kateel", "dharmasthala", "kukke", "subrahmanya",
+    "subramanya", "deralakatte", "panambur", "vittla", "kasaragod",
+    "ಮಂಗಳೂರು", "ಉಡುಪಿ", "ದಕ್ಷಿಣ ಕನ್ನಡ", "ಕರಾವಳಿ", "ಮಣಿಪಾಲ",
+    "ಮಲ್ಪೆ", "ಕುಂದಾಪುರ", "ಕಾರ್ಕಳ", "ಬಂಟ್ವಾಳ", "ಪುತ್ತೂರು",
+    "ಸುಳ್ಯ", "ಬೆಳ್ತಂಗಡಿ", "ಮೂಡುಬಿದಿರೆ", "ಸುರತ್ಕಲ್", "ಮುಲ್ಕಿ",
+    "ಉಳ್ಳಾಲ", "ಕಾಪು", "ಬ್ರಹ್ಮಾವರ", "ಬೈಂದೂರು", "ಹೆಬ್ರಿ",
+    "ಪಡುಬಿದ್ರಿ", "ಕೊಲ್ಲೂರು", "ಕಟೀಲು", "ಧರ್ಮಸ್ಥಳ", "ಕುಕ್ಕೆ",
+)
+
+
+def _is_local_coastal_article(article: NewsArticle) -> bool:
+    if (article.category or "") in ("Local Mangalore News", "Local Udupi News"):
+        return True
+    if (article.source_name or "").strip().lower() in _LOCAL_COASTAL_SOURCES:
+        return True
+    blob = " ".join(
+        str(part or "")
+        for part in (
+            article.title_en,
+            article.title_kn,
+            article.raw_title,
+            article.summary_en,
+            article.summary_kn,
+            article.summary,
+        )
+    ).lower()
+    return any(term in blob for term in _LOCAL_COASTAL_TERMS)
+
+
 def _sort_key(article: NewsArticle, preferred_language: str | None = None):
     latest_time = _uploaded_at(article) or _source_published_at(article)
     timestamp = latest_time.timestamp() if latest_time else 0
@@ -269,6 +310,8 @@ def _sort_key(article: NewsArticle, preferred_language: str | None = None):
     effective_priority = 1 if pinned_rank == 0 else getattr(article, "priority", 4)
     if pinned_rank == 1 and getattr(article, "is_pinned", False):
         effective_priority = max(effective_priority, 4)
+    if _is_local_coastal_article(article):
+        effective_priority = min(effective_priority, 1)
     return (pinned_rank, lang_priority, effective_priority, -timestamp)
 
 
@@ -307,15 +350,29 @@ def _visible_articles(docs, language: str | None) -> list[NewsArticle]:
     return deduplicate_articles(selected)
 
 
+def _make_kn_snippet(text: str, max_chars: int = 260) -> str:
+    cleaned = clean_text(text, max_chars=1000).strip()
+    if len(cleaned) <= max_chars:
+        return cleaned
+    cut = cleaned[:max_chars]
+    last_space = cut.rfind(" ")
+    if last_space > max_chars // 2:
+        cut = cut[:last_space]
+    return f"{cut.rstrip('.,;:!? ')}…"
+
+
 def _display_summary(article: NewsArticle, preferred_language: str | None = None) -> str | None:
     if preferred_language == "kn":
-        if article.summary_kn:
+        if article.summary_kn and _has_kannada_script(article.summary_kn):
             return clean_text(article.summary_kn, max_chars=1000)
         if _language(article) == "kn":
-            if article.summary:
+            # Only reuse article.summary when it is actually in Kannada script;
+            # the pipeline stores an English summary in article.summary after translating.
+            if article.summary and _has_kannada_script(article.summary):
                 return clean_text(article.summary, max_chars=1000)
-            text = clean_text(article.content_kn or article.raw_content or "", max_chars=1000).strip()
-            return f"{text[:240].rstrip()}…" if len(text) > 240 else text
+            for candidate in (article.content_kn, article.raw_content):
+                if candidate and _has_kannada_script(candidate):
+                    return _make_kn_snippet(candidate)
     if article.summary_en:
         return clean_text(article.summary_en, max_chars=1000)
     return clean_text(article.summary or "", max_chars=1000)
