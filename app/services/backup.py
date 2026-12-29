@@ -55,7 +55,7 @@ def _upload_json_to_github(
         raise ValueError("GitHub backup repository or token not set.")
 
     encoded_content = base64.b64encode(
-        json.dumps(payload_data, default=str).encode("utf-8")
+        json.dumps(payload_data, default=str, indent=2, ensure_ascii=False).encode("utf-8")
     ).decode("utf-8")
     repo = settings.github_backup_repo
     branch = settings.github_backup_branch or "main"
@@ -323,8 +323,57 @@ def backup_firestore_to_drive():
         raise
 
 
+GITHUB_BACKUP_KEEP_LATEST = 30
+
+
+def _prune_old_github_backups(keep: int = GITHUB_BACKUP_KEEP_LATEST) -> int:
+    """Keep only the newest `keep` firestore_backup_*.json files in GitHub backups/."""
+    repo = settings.github_backup_repo
+    branch = settings.github_backup_branch or "main"
+    headers = {
+        "Authorization": f"Bearer {settings.github_backup_token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    list_url = f"https://api.github.com/repos/{repo}/contents/backups"
+    resp = _github_request("GET", list_url, headers=headers, params={"ref": branch}, timeout=15.0)
+    if resp.status_code != 200:
+        return 0
+    items = resp.json()
+    if not isinstance(items, list):
+        return 0
+    backups = sorted(
+        [
+            item
+            for item in items
+            if item.get("type") == "file"
+            and str(item.get("name", "")).startswith("firestore_backup_")
+            and str(item.get("name", "")).endswith(".json")
+        ],
+        key=lambda item: item["name"],
+        reverse=True,
+    )
+    deleted = 0
+    for old in backups[keep:]:
+        name = old.get("name")
+        sha = old.get("sha")
+        if not name or not sha:
+            continue
+        del_url = f"https://api.github.com/repos/{repo}/contents/backups/{name}"
+        del_resp = httpx.delete(
+            del_url,
+            headers=headers,
+            json={"message": f"prune old backup: {name}", "sha": sha, "branch": branch},
+            timeout=15.0,
+        )
+        if del_resp.status_code in (200, 204):
+            deleted += 1
+            logger.info("Pruned old GitHub backup: %s", name)
+    return deleted
+
+
 def backup_firestore_to_github() -> Optional[str]:
-    """Uploads a Firestore database backup JSON to a private GitHub repository."""
+    """Uploads a pretty-printed Firestore backup JSON to GitHub and prunes old snapshots."""
     logger.info("Starting Firestore backup to GitHub...")
     
     if not settings.github_backup_repo or not settings.github_backup_token:
@@ -341,6 +390,10 @@ def backup_firestore_to_github() -> Optional[str]:
             message=f"database backup: {filename}",
         )
         logger.info(f"Backup uploaded to GitHub successfully: {file_url}")
+        try:
+            _prune_old_github_backups(GITHUB_BACKUP_KEEP_LATEST)
+        except Exception as prune_exc:
+            logger.warning("Could not prune old GitHub backups: %s", prune_exc)
         return file_url
             
     except Exception as e:
