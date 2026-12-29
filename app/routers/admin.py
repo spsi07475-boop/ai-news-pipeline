@@ -352,6 +352,39 @@ def run_news_archive(
         ) from exc
 
 
+@router.post("/backups/run")
+def run_manual_backup(
+    current_admin: dict = Depends(get_current_admin),
+    db: firestore.Client = Depends(get_db),
+):
+    """Trigger a bounded Firestore backup to GitHub now and return the uploaded URL."""
+    if not settings.github_backup_repo or not settings.github_backup_token:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="GitHub backup settings not configured.",
+        )
+    try:
+        from app.services.backup import backup_firestore_to_github
+
+        url = backup_firestore_to_github()
+        if not url:
+            raise RuntimeError("Backup did not return an uploaded URL.")
+        log_admin_action(
+            db,
+            actor=str(current_admin.get("username") or "admin"),
+            action="backup.run",
+            target_type="backup",
+            details={"url": url},
+        )
+        return {"status": "ok", "backup_url": url}
+    except Exception as exc:
+        logger.error("Manual backup failed: %s", exc, exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Manual backup failed: {exc}",
+        ) from exc
+
+
 @router.get("/backups/{filename}")
 def get_backup(filename: str):
     if not settings.github_backup_repo or not settings.github_backup_token:
