@@ -263,6 +263,8 @@ _LOCAL_COASTAL_SOURCES = frozenset({
     "the hindu mangaluru",
     "coastaldigest",
     "mangalorean",
+    "tv9 kannada udupi",
+    "tv9 kannada dakshina kannada",
 })
 
 _LOCAL_COASTAL_TERMS = (

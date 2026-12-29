@@ -54,6 +54,16 @@ DEFAULT_FEEDS = [
         "feed_url": "https://tv9kannada.com/feed",
     },
     {
+        "name": "TV9 Kannada Udupi",
+        "domain": "tv9kannada.com",
+        "feed_url": "https://tv9kannada.com/state/udupi/feed",
+    },
+    {
+        "name": "TV9 Kannada Dakshina Kannada",
+        "domain": "tv9kannada.com",
+        "feed_url": "https://tv9kannada.com/state/dakshina-kannada/feed",
+    },
+    {
         "name": "Public TV",
         "domain": "publictv.in",
         "feed_url": "https://publictv.in/feed/",

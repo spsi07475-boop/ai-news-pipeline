@@ -345,10 +345,24 @@ _LOCAL_COASTAL_TERMS = (
 
 def _is_local_coastal_raw(raw_dict: dict) -> bool:
     source_name = str(raw_dict.get("source_name") or "").lower()
-    if any(local_src in source_name for local_src in ("mangaluru", "mangalore", "coastaldigest")):
+    if any(
+        local_src in source_name
+        for local_src in ("mangaluru", "mangalore", "udupi", "dakshina kannada", "coastaldigest")
+    ):
         return True
     url = str(raw_dict.get("original_url") or "").lower()
-    if any(dom in url for dom in ("mangalorean.com", "coastaldigest.com", "cities/mangalore")):
+    if any(
+        dom in url
+        for dom in (
+            "mangalorean.com",
+            "coastaldigest.com",
+            "cities/mangalore",
+            "tv9kannada.com/state/udupi",
+            "tv9kannada.com/state/dakshina-kannada",
+            "/udupi/",
+            "/dakshina-kannada/",
+        )
+    ):
         return True
     blob = f"{raw_dict.get('raw_title') or ''} {raw_dict.get('raw_content') or ''}".lower()
     return any(term in blob for term in _LOCAL_COASTAL_TERMS)
