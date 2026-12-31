@@ -19,6 +19,12 @@ def _is_placeholder(value: str) -> bool:
         "change_this_in_production",
         "your_api_key_here",
         "replace_me",
+    }
+
+
+def _is_weak_default_password(value: str) -> bool:
+    stripped = value.strip()
+    return len(stripped) < 8 or stripped.lower() in {
         "demo",
         "demo123",
         "admin",
@@ -83,13 +89,16 @@ def validate_startup() -> None:
         raise RuntimeError(err_msg)
 
     if admin_auth_required and (
-        not _has_value(settings.admin_password)
-        or _is_placeholder(settings.admin_password)
-        or len(settings.admin_password.strip()) < 8
+        not _has_value(settings.admin_password) or _is_placeholder(settings.admin_password)
     ):
-        err_msg = "Startup failed: ADMIN_PASSWORD must be set to a strong non-placeholder value (>=8 chars) in production"
+        err_msg = "Startup failed: ADMIN_PASSWORD must be set to a non-placeholder value in production"
         logger.critical(err_msg)
         raise RuntimeError(err_msg)
+    if admin_auth_required and _is_weak_default_password(settings.admin_password):
+        logger.warning(
+            "[STARTUP VALIDATION] ADMIN_PASSWORD is using a weak/default value (allowed for initial bootstrap). "
+            "Change it from Admin -> Security as soon as possible."
+        )
 
     if not _has_value(settings.admin_session_secret):
         logger.warning(

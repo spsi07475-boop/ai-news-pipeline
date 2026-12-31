@@ -117,8 +117,8 @@ def test_startup_validation_uses_api_key_for_session_signing():
             validate_startup()
 
 
-def test_startup_validation_rejects_default_demo_password():
-    """Production startup must reject weak default credentials."""
+def test_startup_validation_allows_default_demo_password_with_warning(caplog):
+    """Allow demo/demo123 bootstrap login so admins can sign in and rotate it in-app."""
     with patch("builtins.open", mock_open()):
         with patch("app.services.startup.settings") as mock_settings:
             mock_settings.log_path = "app.log"
@@ -133,9 +133,8 @@ def test_startup_validation_rejects_default_demo_password():
             mock_settings.translation_provider = "google_free"
             mock_settings.summarizer_provider = "local"
 
-            with pytest.raises(RuntimeError) as exc_info:
-                validate_startup()
-            assert "ADMIN_PASSWORD" in str(exc_info.value)
+            validate_startup()
+            assert "weak/default value" in caplog.text
 
 def test_startup_validation_requires_explicit_cors_origins():
     """Test that production startup fails without explicit CORS origins."""

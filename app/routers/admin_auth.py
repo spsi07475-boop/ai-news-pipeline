@@ -20,7 +20,7 @@ from app.security import (
     get_current_admin,
     invalidate_session_cache,
     require_admin_api_key,
-    require_primary_admin,
+    require_admin_role,
 )
 from app.services.audit import log_admin_action
 
@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 users_router = APIRouter(
     prefix="/admin/users",
     tags=["Admin Users"],
-    dependencies=[Depends(require_primary_admin)],
+    dependencies=[Depends(require_admin_role)],
 )
 _ADMIN_CREDENTIAL_DOC = "primary"
 _PBKDF2_ITERATIONS = 310_000
