@@ -4,10 +4,13 @@ app/services/collector.py
 News collector – fetches RSS/Atom feeds from NewsSource DB entries.
 """
 
+import ipaddress
 import logging
 import re
+import socket
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from urllib.parse import urljoin, urlparse
 
 import feedparser
 import httpx
@@ -173,18 +176,62 @@ def _extract_content(entry: Any) -> str:
     return entry.get("summary", "") or entry.get("description", "") or ""
 
 
+_MAX_FEED_BYTES = 5 * 1024 * 1024
+_MAX_FEED_REDIRECTS = 5
+
+
+def _safe_http_url(raw: str | None) -> str | None:
+    if not raw or not isinstance(raw, str):
+        return None
+    trimmed = raw.strip()
+    if not trimmed:
+        return None
+    try:
+        parsed = urlparse(trimmed)
+    except Exception:
+        return None
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        return None
+    return trimmed
+
+
+def _is_public_feed_url(raw: str) -> bool:
+    try:
+        parsed = urlparse(raw)
+    except Exception:
+        return False
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+        return False
+    host = parsed.hostname.lower()
+    if host in ("localhost",) or host.endswith(".local"):
+        return False
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80))
+    except socket.gaierror:
+        # Allow feed fetch to raise the normal network error
+        return True
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(info[4][0])
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+                return False
+        except ValueError:
+            return False
+    return True
+
+
 def _extract_image(entry: Any, content: str) -> str | None:
     if "media_content" in entry and len(entry["media_content"]) > 0:
-        return entry["media_content"][0].get("url")
+        return _safe_http_url(entry["media_content"][0].get("url"))
     if "media_thumbnail" in entry and len(entry["media_thumbnail"]) > 0:
-        return entry["media_thumbnail"][0].get("url")
+        return _safe_http_url(entry["media_thumbnail"][0].get("url"))
     if "enclosures" in entry:
         for enc in entry.enclosures:
             if enc.get("type", "").startswith("image/"):
-                return enc.get("href")
+                return _safe_http_url(enc.get("href"))
     img_match = re.search(r'<img[^>]+src="([^">]+)"', content)
     if img_match:
-        return img_match.group(1)
+        return _safe_http_url(img_match.group(1))
     return None
 
 
@@ -221,14 +268,40 @@ def _should_fetch(source: NewsSource) -> bool:
 
 
 def _fetch_feed(source: NewsSource) -> tuple[list[dict], str | None]:
+    current_url = _safe_http_url(source.feed_url)
+    if not current_url:
+        return [], f"Invalid feed URL scheme for {source.feed_url}"
+
+    raw_bytes = bytearray()
     try:
-        resp = httpx.get(
-            source.feed_url,
-            timeout=15,
-            follow_redirects=True,
-            headers={"User-Agent": "SamayaPatrikaBot/2.0 (+https://samayapatrika.app)"},
-        )
-        resp.raise_for_status()
+        for _hop in range(_MAX_FEED_REDIRECTS + 1):
+            if not _is_public_feed_url(current_url):
+                return [], f"Blocked non-public feed URL for {source.name}"
+            with httpx.stream(
+                "GET",
+                current_url,
+                timeout=15,
+                follow_redirects=False,
+                headers={"User-Agent": "SamayaPatrikaBot/2.0 (+https://samayapatrika.app)"},
+            ) as resp:
+                if resp.status_code in (301, 302, 303, 307, 308):
+                    location = resp.headers.get("location")
+                    if not location:
+                        return [], f"Redirect missing Location for {source.feed_url}"
+                    next_url = _safe_http_url(urljoin(current_url, location))
+                    if not next_url:
+                        return [], f"Invalid redirect URL scheme for {source.feed_url}"
+                    current_url = next_url
+                    continue
+                resp.raise_for_status()
+                raw_bytes.clear()
+                for chunk in resp.iter_bytes(chunk_size=16 * 1024):
+                    raw_bytes.extend(chunk)
+                    if len(raw_bytes) > _MAX_FEED_BYTES:
+                        return [], f"Feed response exceeded {_MAX_FEED_BYTES} bytes for {source.feed_url}"
+                break
+        else:
+            return [], f"Too many redirects fetching {source.feed_url}"
     except httpx.HTTPStatusError as exc:
         status_code = exc.response.status_code
         if status_code in (401, 403):
@@ -245,7 +318,7 @@ def _fetch_feed(source: NewsSource) -> tuple[list[dict], str | None]:
         return [], reason
 
     try:
-        feed = feedparser.parse(resp.text)
+        feed = feedparser.parse(bytes(raw_bytes))
     except Exception as exc:
         reason = f"Feed parse error for {source.feed_url}: {exc}"
         return [], reason
@@ -255,7 +328,7 @@ def _fetch_feed(source: NewsSource) -> tuple[list[dict], str | None]:
 
     articles: list[dict] = []
     for entry in feed.entries[: settings.max_articles_per_source]:
-        url = entry.get("link", "").strip()
+        url = _safe_http_url(entry.get("link", ""))
         if not url:
             continue
 

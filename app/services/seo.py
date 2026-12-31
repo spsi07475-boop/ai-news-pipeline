@@ -23,9 +23,15 @@ def slugify(text: str) -> str:
     return re.sub(r"[\s-]+", "-", text).strip("-") or "news"
 
 
+_BREAKING_PATTERN = re.compile(
+    r"\b(?:" + "|".join(re.escape(k) for k in BREAKING_KEYWORDS) + r")\b",
+    re.IGNORECASE,
+)
+
+
 def detect_breaking(title: str, content: str = "") -> bool:
-    haystack = f"{title} {content[:300]}".lower()
-    return any(keyword in haystack for keyword in BREAKING_KEYWORDS)
+    haystack = f"{title} {content[:300]}"
+    return bool(_BREAKING_PATTERN.search(haystack))
 
 
 def build_seo_metadata(article_id: str, title: str, summary: str | None) -> dict:

@@ -19,6 +19,12 @@ def _is_placeholder(value: str) -> bool:
         "change_this_in_production",
         "your_api_key_here",
         "replace_me",
+        "demo",
+        "demo123",
+        "admin",
+        "admin123",
+        "password",
+        "12345678",
     }
 
 
@@ -62,8 +68,12 @@ def validate_startup() -> None:
 
     admin_auth_required = getattr(settings, "admin_auth_required", False) is True
 
-    if admin_auth_required and (not _has_value(settings.api_key) or _is_placeholder(settings.api_key)):
-        err_msg = "Startup failed: API_KEY must be set to a non-placeholder value in production"
+    if admin_auth_required and (
+        not _has_value(settings.api_key)
+        or _is_placeholder(settings.api_key)
+        or len(settings.api_key.strip()) < 16
+    ):
+        err_msg = "Startup failed: API_KEY must be set to a strong non-placeholder value (>=16 chars) in production"
         logger.critical(err_msg)
         raise RuntimeError(err_msg)
 
@@ -72,14 +82,25 @@ def validate_startup() -> None:
         logger.critical(err_msg)
         raise RuntimeError(err_msg)
 
-    if admin_auth_required and (not _has_value(settings.admin_password) or _is_placeholder(settings.admin_password)):
-        err_msg = "Startup failed: ADMIN_PASSWORD must be set to a non-placeholder value in production"
+    if admin_auth_required and (
+        not _has_value(settings.admin_password)
+        or _is_placeholder(settings.admin_password)
+        or len(settings.admin_password.strip()) < 8
+    ):
+        err_msg = "Startup failed: ADMIN_PASSWORD must be set to a strong non-placeholder value (>=8 chars) in production"
         logger.critical(err_msg)
         raise RuntimeError(err_msg)
 
-    # Session signing uses ADMIN_SESSION_SECRET when provided and otherwise
-    # falls back to the already-required API_KEY. This keeps existing Render
-    # services secure without forcing a second duplicate secret.
+    if not _has_value(settings.admin_session_secret):
+        logger.warning(
+            "[STARTUP VALIDATION] ADMIN_SESSION_SECRET is not set; using a domain-separated key derived from API_KEY. "
+            "Set a distinct ADMIN_SESSION_SECRET in Render for full secret separation."
+        )
+    elif _is_placeholder(settings.admin_session_secret) or len(settings.admin_session_secret.strip()) < 16:
+        err_msg = "Startup failed: ADMIN_SESSION_SECRET must be a strong non-placeholder value (>=16 chars)"
+        logger.critical(err_msg)
+        raise RuntimeError(err_msg)
+
     session_secret = settings.admin_session_secret or settings.api_key
     if admin_auth_required and (
         not _has_value(session_secret) or _is_placeholder(session_secret)

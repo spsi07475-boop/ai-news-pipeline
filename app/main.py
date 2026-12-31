@@ -11,12 +11,10 @@ from time import time
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator
 
-from fastapi import FastAPI, Request, status, HTTPException, Security, Depends
+from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.security import APIKeyHeader
 from fastapi.responses import JSONResponse
-import httpx
 
 from app.config import settings
 from app.routers import news, pipeline, admin, admin_auth, notification
@@ -79,6 +77,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     shutdown_scheduler()
 
 
+_enable_docs = settings.app_env != "production" or settings.debug
+
 app = FastAPI(
     title=settings.app_name,
     version="2.0.0",
@@ -86,8 +86,9 @@ app = FastAPI(
         "End-to-end news automation pipeline: collect → clean → preserve language "
         "→ summarise → categorise → admin review → publish."
     ),
-    docs_url="/docs",
-    redoc_url="/redoc",
+    docs_url="/docs" if _enable_docs else None,
+    redoc_url="/redoc" if _enable_docs else None,
+    openapi_url="/openapi.json" if _enable_docs else None,
     lifespan=lifespan,
 )
 
@@ -95,15 +96,30 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"] if settings.debug else settings.cors_origin_list,
     allow_credentials=not settings.debug,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
+    allow_headers=["Authorization", "Content-Type", "X-API-Key", "Accept"],
 )
 app.add_middleware(GZipMiddleware, minimum_size=700)
 
 
+@app.middleware("http")
+async def _security_headers_middleware(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    if settings.app_env == "production":
+        response.headers.setdefault(
+            "Strict-Transport-Security",
+            "max-age=31536000; includeSubDomains",
+        )
+    return response
+
+
 @app.exception_handler(Exception)
 async def _unhandled(request: Request, exc: Exception) -> JSONResponse:
-    logger.error("Unhandled exception on %s: %s", request.url, exc, exc_info=True)
+    logger.error("Unhandled exception on %s: %s", request.url.path, exc, exc_info=True)
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         content={"detail": "Internal server error."},
@@ -138,16 +154,20 @@ def health_check() -> HealthResponse:
             query_to_list_with_timeout(db.collection("health_check").limit(1))
             db_ok = True
     except Exception as exc:
-        warning = str(exc)
+        logger.warning("Health check database probe failed: %s", exc)
+        warning = "Database health check failed."
         
     status_str = "ok" if db_ok else "degraded"
     runtime = get_database_runtime_status()
 
+    public_warning = warning or (
+        "Database is operating in fallback mode." if runtime.get("last_error") else None
+    )
     response = HealthResponse(
         status=status_str,
         db_ok=db_ok,
         db_mode=runtime["mode"],
-        warning=warning or runtime["last_error"],
+        warning=public_warning,
     )
     _health_cache = (time(), response)
     return response
@@ -158,22 +178,16 @@ def live_check() -> dict:
     return {"status": "ok", "version": "2.0.0"}
 
 
-api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
-
-def verify_api_key(api_key: str = Security(api_key_header)) -> str:
-    if settings.api_key and api_key != settings.api_key:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid API Key")
-    return api_key
-
-
 @app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
 def root() -> dict:
-    return {
+    payload = {
         "service": settings.app_name,
         "version": "2.0.0",
-        "docs": "/docs",
         "health": "/health",
         "live": "/live",
         "admin": "/api/v1/admin",
         "news": "/api/v1/news",
     }
+    if _enable_docs:
+        payload["docs"] = "/docs"
+    return payload

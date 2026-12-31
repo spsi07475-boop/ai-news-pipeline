@@ -43,6 +43,7 @@ def _empty_page(page: int, page_size: int) -> PaginatedNews:
 
 _live_feed_cache: tuple[float, list[NewsArticle], dict[str, NewsSource]] | None = None
 _LIVE_FEED_CACHE_SECONDS = 600
+_live_feed_lock = threading.Lock()
 _firestore_cooldown_until: float = 0.0
 _FIRESTORE_COOLDOWN_SECONDS = 60
 _snapshot_lock = threading.Lock()
@@ -69,12 +70,14 @@ def _is_missing_slug_cached(slug: str) -> bool:
 def _cache_missing_slug(slug: str) -> None:
     now = time()
     with _missing_slugs_lock:
+        _missing_slugs.pop(slug, None)
         if len(_missing_slugs) >= _MISSING_SLUG_MAX_ENTRIES:
             expired = [k for k, exp in _missing_slugs.items() if now >= exp]
             for k in expired:
                 _missing_slugs.pop(k, None)
-            if len(_missing_slugs) >= _MISSING_SLUG_MAX_ENTRIES:
-                _missing_slugs.clear()
+            while len(_missing_slugs) >= _MISSING_SLUG_MAX_ENTRIES:
+                oldest = next(iter(_missing_slugs))
+                _missing_slugs.pop(oldest, None)
         _missing_slugs[slug] = now + _MISSING_SLUG_TTL_SECONDS
 
 
@@ -429,7 +432,11 @@ def _live_feed_articles() -> tuple[list[NewsArticle], dict[str, NewsSource]]:
     if _live_feed_cache and time() - _live_feed_cache[0] <= _LIVE_FEED_CACHE_SECONDS:
         return _live_feed_cache[1], _live_feed_cache[2]
 
-    articles: list[NewsArticle] = []
+    with _live_feed_lock:
+        if _live_feed_cache and time() - _live_feed_cache[0] <= _LIVE_FEED_CACHE_SECONDS:
+            return _live_feed_cache[1], _live_feed_cache[2]
+
+        articles: list[NewsArticle] = []
     sources: dict[str, NewsSource] = {}
     now = datetime.now(timezone.utc)
 
@@ -733,7 +740,7 @@ def list_category(
 )
 def search_news(
     response: Response,
-    q: str = Query(..., min_length=2),
+    q: str = Query(..., min_length=2, max_length=120),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     language: str | None = Query(default=None, pattern="^(en|kn)$"),

@@ -12,10 +12,13 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 DEFAULT_APP_CORS_ORIGINS = (
-    "http://localhost",
     "https://localhost",
     "capacitor://localhost",
     "ionic://localhost",
+)
+
+DEV_APP_CORS_ORIGINS = (
+    "http://localhost",
     "http://localhost:4173",
     "http://localhost:4174",
     "http://127.0.0.1:4173",
@@ -93,8 +96,13 @@ class Settings(BaseSettings):
 
     summary_max_words: int = 80
 
+    # ── Notifications ──────────────────────────────────────────────
+    auto_push_breaking: bool = True
+    breaking_push_cooldown_seconds: int = 1800
+    breaking_push_max_per_hour: int = 3
+
     # ── API ────────────────────────────────────────────────────────
-    api_host: str = "0.0.0.0"
+    api_host: str = "127.0.0.1"
     api_port: int = 8000
     api_key: str = ""
     cors_origins: str = ""
@@ -114,7 +122,12 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         origins = [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
-        for origin in DEFAULT_APP_CORS_ORIGINS:
+        defaults = (
+            DEFAULT_APP_CORS_ORIGINS
+            if self.app_env == "production"
+            else (*DEFAULT_APP_CORS_ORIGINS, *DEV_APP_CORS_ORIGINS)
+        )
+        for origin in defaults:
             if origin not in origins:
                 origins.append(origin)
         return origins

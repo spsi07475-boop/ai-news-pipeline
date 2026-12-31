@@ -712,13 +712,12 @@ def validate_firebase_credentials() -> None:
         has_begin = "BEGIN PRIVATE KEY" in clean_key
         has_end = "END PRIVATE KEY" in clean_key
         key_len = len(clean_key)
-        
-        payload = clean_key.replace("-----BEGIN PRIVATE KEY-----", "").replace("-----END PRIVATE KEY-----", "").strip()
-        payload = payload.replace("\n", "").replace("\r", "")
-        masked_payload = f"{payload[:15]}...{payload[-15:]}" if len(payload) > 30 else "too-short"
-        
+
         logger.info(
-            f"FIREBASE_PRIVATE_KEY configured: True (len={key_len}, BEGIN={has_begin}, END={has_end}, snippet='{masked_payload}')"
+            "FIREBASE_PRIVATE_KEY configured: True (len=%d, BEGIN=%s, END=%s)",
+            key_len,
+            has_begin,
+            has_end,
         )
     else:
         logger.info("FIREBASE_PRIVATE_KEY configured: False")

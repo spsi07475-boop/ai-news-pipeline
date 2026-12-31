@@ -4,19 +4,22 @@ app/routers/admin.py
 Admin endpoints for monitoring pipeline health, source metrics, and scheduling using Firestore.
 """
 
+import gzip
+import hashlib
+import io
+import json
 import logging
+import re
 import threading
 import time
-import httpx
-import base64
-import json
 import uuid
-import re
-import hashlib
 from datetime import datetime, timezone, timedelta
-from zoneinfo import ZoneInfo
 from typing import Optional, List
-from pydantic import BaseModel, Field
+from urllib.parse import urlparse
+from zoneinfo import ZoneInfo
+import base64
+import httpx
+from pydantic import BaseModel, Field, field_validator
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
 from google.cloud import firestore
@@ -36,7 +39,7 @@ from app.services.audit import log_admin_action
 from app.services.monitoring import get_source_health_counts, get_source_health_summary
 from app.services.maintenance import archive_old_published_articles, get_database_health, live_news_cutoff
 from app.services.scheduler import get_scheduler_status
-from app.security import get_current_admin, require_admin_api_key
+from app.security import get_current_admin, require_admin_api_key, require_admin_role, require_primary_admin
 from app.services.firestore_utils import model_from_doc
 from app.services.public_cache import clear_public_news_cache, get_public_cache
 from app.services.collector import DEFAULT_FEEDS, _fetch_feed
@@ -117,6 +120,7 @@ def get_source_health(db: firestore.Client = Depends(get_db)):
 @router.post(
     "/sources/{source_id}/enable",
     summary="Re-enable a disabled source",
+    dependencies=[Depends(require_admin_role)],
 )
 def enable_source(
     source_id: str,
@@ -176,6 +180,7 @@ def enable_source(
 @router.post(
     "/sources/{source_id}/disable",
     summary="Manually disable a source",
+    dependencies=[Depends(require_admin_role)],
 )
 def disable_source(
     source_id: str,
@@ -231,7 +236,7 @@ def get_scheduler_info():
 
 @router.get("/scheduler/logs")
 def get_scheduler_logs(
-    limit: int = 20,
+    limit: int = Query(default=20, ge=1, le=200),
     db: firestore.Client = Depends(get_db),
 ):
     docs = list(db.collection("scheduler_logs").order_by("created_at", direction=firestore.Query.DESCENDING).limit(limit).stream())
@@ -254,7 +259,33 @@ def database_health(db: firestore.Client = Depends(get_db)):
     return get_database_health(db)
 
 
-@router.get("/backups")
+_BACKUP_FILENAME_RE = re.compile(r"^firestore_backup_\d{8}_\d{6}\.json(\.gz)?$")
+_MAX_BACKUP_DECOMPRESSED_BYTES = 20 * 1024 * 1024
+_SAFE_DOC_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
+
+def _safe_gzip_decompress(raw_bytes: bytes, max_bytes: int = _MAX_BACKUP_DECOMPRESSED_BYTES) -> bytes:
+    with gzip.GzipFile(fileobj=io.BytesIO(raw_bytes)) as gz:
+        out = bytearray()
+        while True:
+            chunk = gz.read(64 * 1024)
+            if not chunk:
+                break
+            out.extend(chunk)
+            if len(out) > max_bytes:
+                raise ValueError("Decompressed backup exceeds maximum allowed size.")
+        return bytes(out)
+
+
+def _is_trusted_github_api_url(url: str) -> bool:
+    try:
+        parsed = urlparse(url)
+    except Exception:
+        return False
+    return parsed.scheme == "https" and (parsed.hostname or "").lower() == "api.github.com"
+
+
+@router.get("/backups", dependencies=[Depends(require_primary_admin)])
 def list_backups():
     if not settings.github_backup_repo or not settings.github_backup_token:
         raise HTTPException(status_code=500, detail="GitHub backup settings not configured.")
@@ -271,7 +302,8 @@ def list_backups():
         return {"backups": []}
     
     if resp.status_code != 200:
-        raise HTTPException(status_code=resp.status_code, detail=f"Failed to fetch backups from GitHub: {resp.text}")
+        logger.warning("Failed to fetch backups from GitHub: HTTP %s", resp.status_code)
+        raise HTTPException(status_code=502, detail="Failed to fetch backups from GitHub.")
         
     data = resp.json()
     if not isinstance(data, list):
@@ -329,7 +361,7 @@ def list_news_archives():
     }
 
 
-@router.post("/archives/run")
+@router.post("/archives/run", dependencies=[Depends(require_primary_admin)])
 def run_news_archive(
     current_admin: dict = Depends(get_current_admin),
     db: firestore.Client = Depends(get_db),
@@ -353,7 +385,7 @@ def run_news_archive(
         ) from exc
 
 
-@router.post("/backups/run")
+@router.post("/backups/run", dependencies=[Depends(require_primary_admin)])
 def run_manual_backup(
     current_admin: dict = Depends(get_current_admin),
     db: firestore.Client = Depends(get_db),
@@ -382,12 +414,14 @@ def run_manual_backup(
         logger.error("Manual backup failed: %s", exc, exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"Manual backup failed: {exc}",
+            detail="Manual backup failed. Check server logs for details.",
         ) from exc
 
 
-@router.get("/backups/{filename}")
+@router.get("/backups/{filename}", dependencies=[Depends(require_primary_admin)])
 def get_backup(filename: str):
+    if not _BACKUP_FILENAME_RE.fullmatch(filename):
+        raise HTTPException(status_code=400, detail="Invalid backup filename.")
     if not settings.github_backup_repo or not settings.github_backup_token:
         raise HTTPException(status_code=500, detail="GitHub backup settings not configured.")
         
@@ -403,19 +437,22 @@ def get_backup(filename: str):
         raise HTTPException(status_code=404, detail="Backup not found")
         
     if resp.status_code != 200:
-        raise HTTPException(status_code=resp.status_code, detail=f"Failed to fetch backup from GitHub: {resp.text}")
+        logger.warning("Failed to fetch backup %s from GitHub: HTTP %s", filename, resp.status_code)
+        raise HTTPException(status_code=502, detail="Failed to fetch backup from GitHub.")
         
     data = resp.json()
     content_b64 = data.get("content", "")
     try:
         raw_bytes = base64.b64decode(content_b64)
         if filename.endswith(".gz"):
-            import gzip
-            raw_bytes = gzip.decompress(raw_bytes)
+            raw_bytes = _safe_gzip_decompress(raw_bytes)
         content = raw_bytes.decode("utf-8")
         return json.loads(content)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to decode backup content: {e}")
+    except ValueError:
+        raise HTTPException(status_code=413, detail="Backup exceeds maximum allowed decompressed size.")
+    except Exception:
+        logger.exception("Failed to decode backup %s", filename)
+        raise HTTPException(status_code=500, detail="Failed to decode backup content.")
 
 
 # ── Manual News CRUD & Notifications ─────────────────────────────────────────
@@ -526,9 +563,23 @@ def send_fcm_notification(
                 data=data_payload,
                 tokens=chunk,
             )
-            response = messaging.send_multicast(message)
+            send_fn = getattr(messaging, "send_each_for_multicast", None) or getattr(messaging, "send_multicast")
+            response = send_fn(message)
             success_count += int(getattr(response, "success_count", 0))
             failure_count += int(getattr(response, "failure_count", 0))
+            # Prune unregistered/invalid tokens returned by FCM.
+            responses = getattr(response, "responses", None) or []
+            for idx, send_resp in enumerate(responses):
+                if getattr(send_resp, "success", True) or idx >= len(chunk):
+                    continue
+                err = getattr(send_resp, "exception", None)
+                err_name = err.__class__.__name__ if err is not None else ""
+                if err_name in ("UnregisteredError", "SenderIdMismatchError"):
+                    try:
+                        token_id = hashlib.sha256(chunk[idx].encode("utf-8")).hexdigest()
+                        db.collection("device_tokens").document(token_id).delete()
+                    except Exception:
+                        pass
             logger.info("FCM batch sent: %s success, %s failure", response.success_count, response.failure_count)
 
         return {
@@ -537,9 +588,9 @@ def send_fcm_notification(
             "success_count": success_count,
             "failure_count": failure_count,
         }
-    except Exception as exc:
+    except Exception:
         logger.exception("Failed to send FCM notification.")
-        return {"sent": False, "token_count": 0, "success_count": 0, "failure_count": 0, "warning": str(exc)}
+        return {"sent": False, "token_count": 0, "success_count": 0, "failure_count": 0, "warning": "Notification delivery failed."}
 
 
 def send_breaking_notification(db: firestore.Client, title: str, article_id: str) -> dict:
@@ -572,6 +623,20 @@ class AdminArticlePayload(BaseModel):
     status: Optional[str] = Field(default="published", pattern="^(draft|published)$")
     send_notification: bool = False
     tags: List[str] = Field(default_factory=list, max_length=30)
+
+    @field_validator("tags")
+    @classmethod
+    def validate_tag_lengths(cls, value: List[str]) -> List[str]:
+        cleaned: List[str] = []
+        for tag in value:
+            if not isinstance(tag, str):
+                continue
+            item = tag.strip()
+            if len(item) > 50:
+                raise ValueError("Each tag must be at most 50 characters.")
+            if item:
+                cleaned.append(item)
+        return cleaned
 
 
 def _build_bilingual_article_fields(payload: AdminArticlePayload) -> dict:
@@ -690,7 +755,7 @@ def create_article(
             })
 
         slug = generate_unique_slug(db, slug_source)
-        url_hash = hashlib.md5(slug.encode("utf-8")).hexdigest()
+        url_hash = hashlib.sha256(slug.encode("utf-8")).hexdigest()
         article_id = str(uuid.uuid4())
         now = datetime.now(timezone.utc)
         target_status = payload.status if payload.status in (ArticleStatus.DRAFT.value, ArticleStatus.PUBLISHED.value) else ArticleStatus.PUBLISHED.value
@@ -763,7 +828,7 @@ def create_article(
         logger.error(f"Error creating manual article: {e}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to create article: {str(e)}"
+            detail="Failed to create article."
         )
 
 
@@ -859,7 +924,7 @@ def update_article(
         logger.error(f"Error updating article: {e}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to update article: {str(e)}"
+            detail="Failed to update article."
         )
 
 
@@ -988,7 +1053,7 @@ def delete_article(
         logger.error(f"Error deleting article: {e}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to delete article: {str(e)}"
+            detail="Failed to delete article."
         )
 
 
@@ -1037,7 +1102,11 @@ def restore_article(
     return {"id": article_id, "status": restored_status}
 
 
-@router.delete("/articles/{article_id}/permanent", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/articles/{article_id}/permanent",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_admin_role)],
+)
 def permanent_delete_article(
     article_id: str,
     current_admin: dict = Depends(get_current_admin),
@@ -1115,7 +1184,7 @@ def toggle_breaking_news(
         logger.error(f"Error toggling breaking: {e}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to toggle breaking news: {str(e)}"
+            detail="Failed to toggle breaking news."
         )
 
 
@@ -1156,7 +1225,7 @@ def patch_article_category(
         raise
     except Exception as e:
         logger.error(f"Error updating category: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Failed to update category: {str(e)}")
+        raise HTTPException(status_code=500, detail="Failed to update category.")
 
 
 class BulkArticleActionPayload(BaseModel):
@@ -1183,6 +1252,9 @@ def bulk_article_action(
     skipped = 0
 
     for aid in dict.fromkeys(payload.article_ids):
+        if not _SAFE_DOC_ID_RE.fullmatch(str(aid)):
+            skipped += 1
+            continue
         ref = db.collection("news_articles").document(aid)
         doc = ref.get()
         if not doc.exists:
@@ -1215,6 +1287,11 @@ def bulk_article_action(
                 updates["published_at"] = now
             ref.update(updates)
         elif payload.action == "delete_permanent":
+            if current_admin.get("role") != "admin" and not current_admin.get("is_primary"):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Admin privileges are required to permanently delete articles.",
+                )
             if st != ArticleStatus.DELETED.value:
                 skipped += 1
                 continue
@@ -1233,10 +1310,19 @@ def bulk_article_action(
                 continue
             ref.update({"status": ArticleStatus.DRAFT.value, "updated_at": now})
         elif payload.action == "set_category":
+            if st == ArticleStatus.DELETED.value:
+                skipped += 1
+                continue
             ref.update({"category": payload.category.strip(), "updated_at": now})
         elif payload.action == "set_breaking":
+            if st == ArticleStatus.DELETED.value:
+                skipped += 1
+                continue
             ref.update({"is_breaking": True, "updated_at": now})
         elif payload.action == "clear_breaking":
+            if st == ArticleStatus.DELETED.value:
+                skipped += 1
+                continue
             ref.update({"is_breaking": False, "updated_at": now})
         processed += 1
 
@@ -1259,7 +1345,7 @@ def bulk_article_action(
 
 # ── Audit Logs & Push Broadcasts ──────────────────────────────────────────────
 
-@router.get("/audit-logs")
+@router.get("/audit-logs", dependencies=[Depends(require_primary_admin)])
 def list_audit_logs(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=30, ge=1, le=100),
@@ -1325,11 +1411,11 @@ def get_notification_stats(db: firestore.Client = Depends(get_db)):
 class BroadcastNotificationPayload(BaseModel):
     title: str = Field(min_length=2, max_length=120)
     body: str = Field(min_length=2, max_length=300)
-    article_id: Optional[str] = Field(default=None, max_length=128)
+    article_id: Optional[str] = Field(default=None, max_length=128, pattern=r"^[A-Za-z0-9_-]{1,128}$")
     article_slug: Optional[str] = Field(default=None, max_length=300)
 
 
-@router.post("/notifications/broadcast")
+@router.post("/notifications/broadcast", dependencies=[Depends(require_admin_role)])
 def broadcast_notification(
     payload: BroadcastNotificationPayload,
     current_admin: dict = Depends(get_current_admin),
@@ -1345,6 +1431,30 @@ def broadcast_notification(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 detail=f"Please wait {wait_for}s before sending another push broadcast.",
             )
+        # Also check latest broadcast timestamp in Firestore so restarts/multi-workers honor cooldown.
+        try:
+            recent = list(
+                db.collection("notification_broadcasts")
+                .order_by("created_at", direction=firestore.Query.DESCENDING)
+                .limit(1)
+                .stream()
+            )
+            if recent:
+                created = (recent[0].to_dict() or {}).get("created_at")
+                if isinstance(created, datetime):
+                    if created.tzinfo is None:
+                        created = created.replace(tzinfo=timezone.utc)
+                    db_elapsed = (datetime.now(timezone.utc) - created).total_seconds()
+                    if 0 <= db_elapsed < _BROADCAST_COOLDOWN_SECONDS:
+                        wait_for = int(_BROADCAST_COOLDOWN_SECONDS - db_elapsed) + 1
+                        raise HTTPException(
+                            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                            detail=f"Please wait {wait_for}s before sending another push broadcast.",
+                        )
+        except HTTPException:
+            raise
+        except Exception:
+            pass
         _last_broadcast_at = now_mono
 
     result = send_fcm_notification(
@@ -1494,17 +1604,20 @@ def _github_backup_articles_for_admin(page: int, page_size: int) -> dict | None:
                 for item in listing.json()
                 if item.get("type") == "file"
                 and item.get("name", "").startswith("firestore_backup_")
-                and item.get("name", "").endswith(".json")
+                and (item.get("name", "").endswith(".json") or item.get("name", "").endswith(".json.gz"))
             ]
             files.sort(key=lambda item: item.get("name", ""), reverse=True)
             for item in files[:3]:
                 file_url = item.get("url")
-                if not file_url:
+                if not file_url or not _is_trusted_github_api_url(str(file_url)):
                     continue
                 response = client.get(file_url)
                 response.raise_for_status()
                 encoded = response.json().get("content", "")
-                payload = json.loads(base64.b64decode(encoded).decode("utf-8"))
+                raw_bytes = base64.b64decode(encoded)
+                if str(item.get("name", "")).endswith(".gz"):
+                    raw_bytes = _safe_gzip_decompress(raw_bytes)
+                payload = json.loads(raw_bytes.decode("utf-8"))
                 articles = payload.get("news_articles") or []
                 fallback = _paginate_admin_fallback_articles(
                     articles,
@@ -1526,48 +1639,81 @@ def _github_backup_articles_for_admin(page: int, page_size: int) -> dict | None:
     return None
 
 
+_admin_live_feed_cache: tuple[datetime, list[dict]] | None = None
+_admin_live_feed_lock = threading.Lock()
+_ADMIN_LIVE_FEED_TTL_SECONDS = 300
+
+
 def _live_feed_articles_for_admin(page: int, page_size: int) -> dict | None:
     """Fetch real RSS articles directly when Firestore and backups are unavailable."""
-    articles = []
+    global _admin_live_feed_cache
     now = datetime.now(timezone.utc)
-    for source_data in DEFAULT_FEEDS:
-        source = NewsSource(
-            id=source_data["domain"],
-            name=source_data["name"],
-            domain=source_data["domain"],
-            feed_url=source_data["feed_url"],
+    if (
+        _admin_live_feed_cache
+        and now - _admin_live_feed_cache[0] < timedelta(seconds=_ADMIN_LIVE_FEED_TTL_SECONDS)
+    ):
+        return _paginate_admin_fallback_articles(
+            _admin_live_feed_cache[1],
+            page,
+            page_size,
+            "Showing live RSS articles because Firestore is temporarily unavailable.",
         )
-        fetched, error = _fetch_feed(source)
-        if error:
-            logger.warning("Live admin feed fallback failed for %s: %s", source.name, error)
-            continue
-        for raw in fetched:
-            title = raw.get("raw_title") or "Untitled"
-            content = raw.get("raw_content") or ""
-            article_id = hashlib.sha1(str(raw.get("original_url") or title).encode("utf-8")).hexdigest()
-            published_at = raw.get("published_at") or now
-            articles.append({
-                **raw,
-                "id": article_id,
-                "title": title,
-                "summary": re.sub(r"<[^>]+>", " ", content).strip()[:300],
-                "content": content,
-                "source_name": source.name,
-                "source_domain": source.domain,
-                "source_url": raw.get("original_url") or source.feed_url,
-                "status": ArticleStatus.PUBLISHED.value,
-                "category": "General",
-                "slug": article_id,
-                "created_at": published_at,
-                "updated_at": now,
-            })
 
-    return _paginate_admin_fallback_articles(
-        articles,
-        page,
-        page_size,
-        "Showing live RSS articles because Firestore is temporarily unavailable.",
-    )
+    with _admin_live_feed_lock:
+        now = datetime.now(timezone.utc)
+        if (
+            _admin_live_feed_cache
+            and now - _admin_live_feed_cache[0] < timedelta(seconds=_ADMIN_LIVE_FEED_TTL_SECONDS)
+        ):
+            return _paginate_admin_fallback_articles(
+                _admin_live_feed_cache[1],
+                page,
+                page_size,
+                "Showing live RSS articles because Firestore is temporarily unavailable.",
+            )
+
+        articles = []
+        for source_data in DEFAULT_FEEDS:
+            source = NewsSource(
+                id=source_data["domain"],
+                name=source_data["name"],
+                domain=source_data["domain"],
+                feed_url=source_data["feed_url"],
+            )
+            fetched, error = _fetch_feed(source)
+            if error:
+                logger.warning("Live admin feed fallback failed for %s: %s", source.name, error)
+                continue
+            for raw in fetched:
+                title = raw.get("raw_title") or "Untitled"
+                content = raw.get("raw_content") or ""
+                article_id = hashlib.sha1(str(raw.get("original_url") or title).encode("utf-8")).hexdigest()
+                published_at = raw.get("published_at") or now
+                articles.append({
+                    **raw,
+                    "id": article_id,
+                    "title": title,
+                    "summary": re.sub(r"<[^>]+>", " ", content).strip()[:300],
+                    "content": content,
+                    "source_name": source.name,
+                    "source_domain": source.domain,
+                    "source_url": raw.get("original_url") or source.feed_url,
+                    "status": ArticleStatus.PUBLISHED.value,
+                    "category": "General",
+                    "slug": article_id,
+                    "created_at": published_at,
+                    "updated_at": now,
+                })
+
+        if articles:
+            _admin_live_feed_cache = (now, articles)
+
+        return _paginate_admin_fallback_articles(
+            articles,
+            page,
+            page_size,
+            "Showing live RSS articles because Firestore is temporarily unavailable.",
+        )
 
 
 @router.get("/articles")
@@ -1707,4 +1853,4 @@ def list_admin_articles(
             logger.warning("Falling back to live RSS articles for admin list: %s", e)
             return live
         logger.error(f"Error listing admin articles: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Failed to list articles: {str(e)}")
+        raise HTTPException(status_code=500, detail="Failed to list articles.")

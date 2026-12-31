@@ -70,10 +70,10 @@ def strip_html(raw_html: str) -> str:
 # ─────────────────────────────────────────────────────────────────────
 
 
-def normalise_text(text: str, max_chars: int = 8000) -> str:
+def normalise_text(text: str, max_chars: int = 8000, *, decode_entities: bool = True) -> str:
     """
     Normalise plain text:
-    - Decode HTML entities (&amp; → &)
+    - Optionally decode HTML entities (&amp; → &)
     - Remove control characters (except newline/tab)
     - Collapse excessive blank lines
     - Strip leading/trailing whitespace
@@ -82,8 +82,9 @@ def normalise_text(text: str, max_chars: int = 8000) -> str:
     if not text:
         return ""
 
-    # Decode any remaining HTML entities
-    text = html.unescape(text)
+    # Decode HTML entities only when caller hasn't already run HTMLParser(convert_charrefs=True).
+    if decode_entities:
+        text = html.unescape(text)
 
     # Remove control characters (keep \n \t \r)
     text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", text)
@@ -111,9 +112,9 @@ def normalise_text(text: str, max_chars: int = 8000) -> str:
 
 
 def clean_text(raw: str, max_chars: int = 8000) -> str:
-    """Strip HTML then normalise text."""
-    decoded = html.unescape(html.unescape(raw or ""))
-    return normalise_text(strip_html(decoded), max_chars=max_chars)
+    """Strip HTML then normalise text without multi-pass re-unescaping."""
+    stripped = strip_html(raw or "")
+    return normalise_text(stripped, max_chars=max_chars, decode_entities=False)
 
 
 def clean_article(raw_dict: dict, max_chars: int = 8000) -> dict:
@@ -123,7 +124,7 @@ def clean_article(raw_dict: dict, max_chars: int = 8000) -> dict:
     """
     out = dict(raw_dict)
     out["clean_title"] = normalise_text(
-        strip_html(raw_dict.get("raw_title", "")), max_chars=500
+        strip_html(raw_dict.get("raw_title", "")), max_chars=500, decode_entities=False
     )
     out["clean_content"] = clean_text(
         raw_dict.get("raw_content", "") or "", max_chars=max_chars

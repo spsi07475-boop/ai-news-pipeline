@@ -303,10 +303,22 @@ def _process_article(
         if recent_published is not None:
             recent_published.append({"id": article.id, **article.model_dump()})
 
-        if article.is_breaking:
+        if article.is_breaking and _should_send_auto_breaking(db):
             try:
                 from app.routers.admin import send_breaking_notification
-                send_breaking_notification(db, title_for_seo, article.id)
+                result = send_breaking_notification(db, title_for_seo, article.id)
+                if result.get("sent"):
+                    db.collection("notification_broadcasts").document(f"auto-{article.id}").set({
+                        "id": f"auto-{article.id}",
+                        "title": "Samaya Patrika • Breaking News",
+                        "body": title_for_seo,
+                        "article_id": article.id,
+                        "sent_by": "auto-pipeline",
+                        "token_count": result.get("token_count", 0),
+                        "success_count": result.get("success_count", 0),
+                        "failure_count": result.get("failure_count", 0),
+                        "created_at": _utcnow(),
+                    })
             except Exception as e:
                 logger.error("Failed to send automatic breaking notification for %s: %s", article.id, e)
         
@@ -316,6 +328,40 @@ def _process_article(
         _fail_article(db, article, str(exc))
         stats["failed"] = stats.get("failed", 0) + 1
         logger.error("Pipeline failed for URL %s: %s", url, exc, exc_info=True)
+
+
+def _should_send_auto_breaking(db: firestore.Client) -> bool:
+    """Rate-limit automatic RSS breaking pushes via cooldown and hourly cap."""
+    if not getattr(settings, "auto_push_breaking", True):
+        return False
+    now = datetime.now(timezone.utc)
+    cooldown = max(int(getattr(settings, "breaking_push_cooldown_seconds", 1800)), 0)
+    max_per_hour = max(int(getattr(settings, "breaking_push_max_per_hour", 3)), 0)
+    if max_per_hour == 0:
+        return False
+    try:
+        recent = list(
+            db.collection("notification_broadcasts")
+            .order_by("created_at", direction=firestore.Query.DESCENDING)
+            .limit(max(max_per_hour, 5))
+            .stream()
+        )
+        sent_last_hour = 0
+        for doc in recent:
+            created = (doc.to_dict() or {}).get("created_at")
+            if not isinstance(created, datetime):
+                continue
+            if created.tzinfo is None:
+                created = created.replace(tzinfo=timezone.utc)
+            age = (now - created).total_seconds()
+            if cooldown and age < cooldown:
+                return False
+            if age < 3600:
+                sent_last_hour += 1
+        return sent_last_hour < max_per_hour
+    except Exception as exc:
+        logger.warning("Auto-breaking rate limit check failed; skipping push: %s", exc)
+        return False
 
 
 def _published_timestamp(raw_dict: dict) -> float:
@@ -491,11 +537,19 @@ def _collect_provider_warnings() -> list[str]:
 
 
 @log_execution_time
-def run_pipeline(db: firestore.Client, triggered_by: str = "scheduler") -> PipelineRun:
+def run_pipeline(
+    db: firestore.Client,
+    triggered_by: str = "scheduler",
+    run_id: str | None = None,
+) -> PipelineRun:
     with _run_lock:
         start_time = time.perf_counter()
-        
-        run_ref = db.collection("pipeline_runs").document()
+
+        run_ref = (
+            db.collection("pipeline_runs").document(run_id)
+            if run_id
+            else db.collection("pipeline_runs").document()
+        )
         run = PipelineRun(id=run_ref.id, status=RunStatus.RUNNING.value)
         run_ref.set(run.model_dump(exclude={"id"}))
 

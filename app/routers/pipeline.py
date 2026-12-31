@@ -5,6 +5,7 @@ Admin endpoints for pipeline runs, review queue, and stats using Firestore.
 """
 
 import logging
+import threading
 from time import time
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
@@ -25,7 +26,7 @@ from app.schemas import (
 from app.services.audit import log_admin_action
 from app.services.pipeline import run_pipeline
 from app.services.publisher import approve_item, reject_item
-from app.security import get_current_admin, require_admin_api_key
+from app.security import get_current_admin, require_admin_api_key, require_admin_role
 from app.services.firestore_utils import model_from_doc
 from app.services.public_cache import clear_public_news_cache
 
@@ -40,6 +41,8 @@ router = APIRouter(
 
 _sources_cache: tuple[float, dict] | None = None
 _SOURCES_CACHE_SECONDS = 300
+_trigger_lock = threading.Lock()
+_trigger_running = False
 
 
 def _get_sources_map(db: firestore.Client) -> dict:
@@ -216,8 +219,11 @@ def bulk_approve_queue_items(
         docs = list(db.collection("review_queue").where(filter=firestore.FieldFilter("article_id", "==", article_id)).where(filter=firestore.FieldFilter("status", "==", ReviewStatus.PENDING.value)).limit(1).stream())
         if docs:
             item = model_from_doc(ReviewQueue, docs[0])
-            approve_item(db, item, notes=body.notes)
-            approved_count += 1
+            try:
+                approve_item(db, item, notes=body.notes)
+                approved_count += 1
+            except ValueError as exc:
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
     if approved_count:
         clear_public_news_cache()
@@ -247,8 +253,11 @@ def bulk_reject_queue_items(
         docs = list(db.collection("review_queue").where(filter=firestore.FieldFilter("article_id", "==", article_id)).where(filter=firestore.FieldFilter("status", "==", ReviewStatus.PENDING.value)).limit(1).stream())
         if docs:
             item = model_from_doc(ReviewQueue, docs[0])
-            reject_item(db, item, notes=body.notes)
-            rejected_count += 1
+            try:
+                reject_item(db, item, notes=body.notes)
+                rejected_count += 1
+            except ValueError as exc:
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
     if rejected_count:
         log_admin_action(
@@ -262,6 +271,25 @@ def bulk_reject_queue_items(
     return MessageResponse(message=f"{rejected_count} items rejected.")
 
 
+def _run_pipeline_background(db: firestore.Client, actor: str, run_id: str) -> None:
+    global _trigger_running
+    try:
+        run = run_pipeline(db, triggered_by="api", run_id=run_id)
+        log_admin_action(
+            db,
+            actor=actor,
+            action="pipeline.trigger",
+            target_type="pipeline",
+            target_id=run.id,
+            details={"status": run.status, "trigger_id": run_id},
+        )
+    except Exception:
+        logger.exception("Background pipeline trigger failed (run_id=%s)", run_id)
+    finally:
+        with _trigger_lock:
+            _trigger_running = False
+
+
 @router.post(
     "/trigger",
     response_model=PipelineTriggerResponse,
@@ -270,9 +298,10 @@ def bulk_reject_queue_items(
 )
 def trigger_pipeline(
     background_tasks: BackgroundTasks,
-    current_admin: dict = Depends(get_current_admin),
+    current_admin: dict = Depends(require_admin_role),
     db: firestore.Client = Depends(get_db),
 ) -> PipelineTriggerResponse:
+    global _trigger_running
     # Check if we are running in Mock Database Mode to return instantly.
     # This prevents hitting Groq rate limits or Google Translate captchas during local validation.
     from app.database import MockFirestoreClient, get_database_runtime_status
@@ -302,18 +331,20 @@ def trigger_pipeline(
             warning=warning,
         )
 
-    run = run_pipeline(db, triggered_by="api")
-    log_admin_action(
-        db,
-        actor=str(current_admin.get("username") or "admin"),
-        action="pipeline.trigger",
-        target_type="pipeline",
-        target_id=run.id,
-        details={"status": run.status},
-    )
+    with _trigger_lock:
+        if _trigger_running:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A pipeline run is already in progress.",
+            )
+        _trigger_running = True
+
+    run_id = db.collection("pipeline_runs").document().id
+    actor = str(current_admin.get("username") or "admin")
+    background_tasks.add_task(_run_pipeline_background, db, actor, run_id)
     return PipelineTriggerResponse(
-        run_id=run.id,
-        message="Pipeline has been triggered synchronously (for testing/demo)",
+        run_id=run_id,
+        message="Pipeline refresh started in the background.",
         triggered_by="api",
     )
 

@@ -135,7 +135,7 @@ class ReviewRequest(BaseModel):
 
 
 class BulkReviewRequest(BaseModel):
-    article_ids: list[str]
+    article_ids: list[str] = Field(min_length=1, max_length=100)
     notes: Optional[str] = Field(default=None, max_length=2000)
 
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import tempfile
 import threading
 from pathlib import Path
 from time import time
@@ -22,6 +23,7 @@ from fastapi.encoders import jsonable_encoder
 logger = logging.getLogger(__name__)
 
 # In-memory cache fallback: maps key -> (cached_at_epoch, value)
+_MAX_CACHE_ENTRIES = 200
 _cache: dict[str, tuple[float, Any]] = {}
 _cache_lock = threading.Lock()
 _disk_loaded = False
@@ -71,9 +73,17 @@ def _persist_disk_cache_now() -> None:
                 key: {"cached_at": cached_at, "value": value}
                 for key, (cached_at, value) in snapshot.items()
             }
-            tmp_path = path.with_suffix(f"{path.suffix}.tmp")
-            tmp_path.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
-            os.replace(tmp_path, path)
+            fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as tmp_file:
+                    tmp_file.write(json.dumps(payload, separators=(",", ":")))
+                os.replace(tmp_name, path)
+            except Exception:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
     except Exception as exc:
         logger.debug("Failed to persist public cache file: %s", exc)
 
@@ -112,6 +122,15 @@ def set_public_cache(key: str, value: Any) -> Any:
     cached_at = time()
     encoded = jsonable_encoder(value)
     with _cache_lock:
+        _cache.pop(key, None)
+        if len(_cache) >= _MAX_CACHE_ENTRIES:
+            stale_cutoff = cached_at - max(settings.public_news_stale_cache_seconds, 0)
+            expired = [k for k, (ts, _) in _cache.items() if ts < stale_cutoff]
+            for stale_key in expired:
+                _cache.pop(stale_key, None)
+            while len(_cache) >= _MAX_CACHE_ENTRIES:
+                oldest = next(iter(_cache))
+                _cache.pop(oldest, None)
         _cache[key] = (cached_at, encoded)
     _schedule_disk_persist()
 

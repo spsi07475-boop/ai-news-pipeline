@@ -1,0 +1,13 @@
+rules_version = '2';
+
+// Samaya Patrika Firestore Security Rules
+// All reads and writes go through the FastAPI backend using the Firebase Admin SDK
+// (which bypasses Security Rules). Deny all direct client access by default so
+// admin_credentials, app_users, device_tokens, and audit logs cannot be accessed directly.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

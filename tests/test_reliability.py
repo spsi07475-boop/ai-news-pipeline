@@ -580,13 +580,16 @@ class TestM1CollectorOptimizationsAndHttpHandling:
 
         captured_headers = {}
 
-        def fake_get(url, timeout=15, follow_redirects=True, headers=None):
-            captured_headers.update(headers or {})
-            req = httpx.Request("GET", url)
-            resp = httpx.Response(403, request=req)
-            raise httpx.HTTPStatusError("403 Forbidden", request=req, response=resp)
+        from contextlib import contextmanager
 
-        monkeypatch.setattr(collector.httpx, "get", fake_get)
+        @contextmanager
+        def fake_stream(method, url, timeout=15, follow_redirects=False, headers=None):
+            captured_headers.update(headers or {})
+            req = httpx.Request(method, url)
+            resp = httpx.Response(403, request=req)
+            yield resp
+
+        monkeypatch.setattr(collector.httpx, "stream", fake_stream)
         src = NewsSource(
             id="s-403",
             name="Test403",
