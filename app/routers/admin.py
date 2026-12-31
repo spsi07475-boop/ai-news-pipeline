@@ -285,7 +285,7 @@ def _is_trusted_github_api_url(url: str) -> bool:
     return parsed.scheme == "https" and (parsed.hostname or "").lower() == "api.github.com"
 
 
-@router.get("/backups", dependencies=[Depends(require_primary_admin)])
+@router.get("/backups", dependencies=[Depends(require_admin_role)])
 def list_backups():
     if not settings.github_backup_repo or not settings.github_backup_token:
         raise HTTPException(status_code=500, detail="GitHub backup settings not configured.")
@@ -361,7 +361,7 @@ def list_news_archives():
     }
 
 
-@router.post("/archives/run", dependencies=[Depends(require_primary_admin)])
+@router.post("/archives/run", dependencies=[Depends(require_admin_role)])
 def run_news_archive(
     current_admin: dict = Depends(get_current_admin),
     db: firestore.Client = Depends(get_db),
@@ -385,7 +385,7 @@ def run_news_archive(
         ) from exc
 
 
-@router.post("/backups/run", dependencies=[Depends(require_primary_admin)])
+@router.post("/backups/run", dependencies=[Depends(require_admin_role)])
 def run_manual_backup(
     current_admin: dict = Depends(get_current_admin),
     db: firestore.Client = Depends(get_db),
@@ -418,7 +418,7 @@ def run_manual_backup(
         ) from exc
 
 
-@router.get("/backups/{filename}", dependencies=[Depends(require_primary_admin)])
+@router.get("/backups/{filename}", dependencies=[Depends(require_admin_role)])
 def get_backup(filename: str):
     if not _BACKUP_FILENAME_RE.fullmatch(filename):
         raise HTTPException(status_code=400, detail="Invalid backup filename.")
@@ -1345,7 +1345,7 @@ def bulk_article_action(
 
 # ── Audit Logs & Push Broadcasts ──────────────────────────────────────────────
 
-@router.get("/audit-logs", dependencies=[Depends(require_primary_admin)])
+@router.get("/audit-logs", dependencies=[Depends(require_admin_role)])
 def list_audit_logs(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=30, ge=1, le=100),

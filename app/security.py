@@ -156,7 +156,10 @@ def _lookup_session_state(
                 state = (True, 0, "admin")
             else:
                 data = doc.to_dict() or {}
-                state = (True, int(data.get("token_version", 0) or 0), "admin")
+                if data.get("disabled") is True:
+                    state = (False, -1, "admin")
+                else:
+                    state = (True, int(data.get("token_version", 0) or 0), "admin")
         else:
             doc = (
                 db.collection("app_users")

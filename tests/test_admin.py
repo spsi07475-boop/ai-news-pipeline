@@ -170,6 +170,61 @@ def test_admin_can_change_password(client, monkeypatch):
     assert client.post("/api/v1/admin/auth/login", json={"username": "demo", "password": "new-demo-123"}).status_code == 200
 
 
+def test_secondary_admin_can_delete_demo_primary_admin(client, monkeypatch):
+    monkeypatch.setattr(security_settings, "admin_auth_required", True)
+    monkeypatch.setattr(security_settings, "admin_username", "demo")
+    monkeypatch.setattr(security_settings, "admin_password", "demo123")
+    monkeypatch.setattr(security_settings, "admin_session_secret", "test-session-secret")
+
+    demo_login = client.post("/api/v1/admin/auth/login", json={"username": "demo", "password": "demo123"})
+    assert demo_login.status_code == 200
+    demo_headers = {"Authorization": f"Bearer {demo_login.json()['access_token']}"}
+
+    # Demo cannot delete itself.
+    assert client.delete("/api/v1/admin/users/primary", headers=demo_headers).status_code == 400
+
+    # Create a second full admin.
+    created = client.post("/api/v1/admin/users", headers=demo_headers, json={
+        "username": "owner2",
+        "name": "Owner Two",
+        "email": "owner2@example.com",
+        "password": "StrongPassword!1",
+        "role": "admin",
+        "is_active": True,
+    })
+    assert created.status_code == 201
+    owner2_id = created.json()["id"]
+
+    # Second admin logs in, sees primary demo account, and deletes it.
+    owner2_login = client.post("/api/v1/admin/auth/login", json={"username": "owner2", "password": "StrongPassword!1"})
+    assert owner2_login.status_code == 200
+    owner2_headers = {"Authorization": f"Bearer {owner2_login.json()['access_token']}"}
+
+    listing = client.get("/api/v1/admin/users", headers=owner2_headers).json()
+    assert listing["primary"]["id"] == "primary"
+    assert listing["primary"]["username"] == "demo"
+
+    # Secondary admin cannot edit primary password via PUT.
+    assert client.put("/api/v1/admin/users/primary", headers=owner2_headers, json={
+        "username": "demo", "name": "Demo", "email": "d@example.com", "is_active": True,
+    }).status_code == 400
+
+    # Deleting primary permanently disables demo login and invalidates its existing token.
+    assert client.delete("/api/v1/admin/users/primary", headers=owner2_headers).status_code == 204
+    assert client.get("/api/v1/admin/auth/me", headers=demo_headers).status_code == 401
+    assert client.post("/api/v1/admin/auth/login", json={"username": "demo", "password": "demo123"}).status_code == 401
+
+    # Primary no longer appears in listing.
+    assert client.get("/api/v1/admin/users", headers=owner2_headers).json()["primary"] is None
+
+    # Secondary admin still retains full admin access (e.g., audit logs) and cannot remove the last admin.
+    assert client.get("/api/v1/admin/audit-logs", headers=owner2_headers).status_code == 200
+    assert client.put(f"/api/v1/admin/users/{owner2_id}", headers=owner2_headers, json={
+        "username": "owner2", "name": "Owner Two", "email": "owner2@example.com",
+        "role": "editor", "is_active": True,
+    }).status_code == 400
+
+
 @pytest.mark.parametrize("path", ["/live", "/health", "/"])
 def test_head_health_live_and_root_return_200(client, path):
     get_resp = client.get(path)

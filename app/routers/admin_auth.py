@@ -212,11 +212,33 @@ def _stored_credential_with_timeout() -> dict | None:
 
 def _primary_username(db: firestore.Client | None = None) -> str:
     cred = _credential(db) if db is not None else _stored_credential_with_timeout()
+    if cred and cred.get("disabled") is True:
+        return ""
     return str((cred or {}).get("username") or settings.admin_username)
+
+
+def _is_primary_disabled(db: firestore.Client | None) -> bool:
+    if db is None:
+        return False
+    cred = _credential(db)
+    return bool(cred and cred.get("disabled") is True)
+
+
+def _active_secondary_admin_count(db: firestore.Client, *, exclude_id: str | None = None) -> int:
+    count = 0
+    for doc in db.collection("app_users").stream():
+        if exclude_id and doc.id == exclude_id:
+            continue
+        data = doc.to_dict() or {}
+        if data.get("is_active", True) and str(data.get("role") or "admin").lower() == "admin":
+            count += 1
+    return count
 
 
 def _authenticate_primary(username: str, password: str, db: firestore.Client | None = None) -> dict | None:
     credential = _credential(db) if db is not None else _stored_credential_with_timeout()
+    if credential and credential.get("disabled") is True:
+        return None
     if credential and credential.get("password_salt") and credential.get("password_hash"):
         valid_name = secrets.compare_digest(username, str(credential.get("username", "")))
         valid_password = _password_matches(
@@ -405,6 +427,8 @@ def change_admin_password(
 
     if is_primary or user_id in ("", "primary", "api-key"):
         existing_cred = _credential(db) or {}
+        if existing_cred.get("disabled") is True:
+            raise HTTPException(status_code=404, detail="Primary admin account has been deleted.")
         username = str(existing_cred.get("username") or settings.admin_username)
         if _authenticate_primary(username, body.current_password, db=db) is None:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Current password is incorrect.")
@@ -495,7 +519,21 @@ def _find_duplicate_username(db: firestore.Client, username: str, *, exclude_id:
 def list_users(db: firestore.Client = Depends(get_db)) -> dict:
     users = [_public_user(doc) for doc in db.collection("app_users").stream()]
     users.sort(key=lambda item: item["username"].lower())
-    return {"total": len(users), "items": users}
+    cred = _credential(db)
+    primary = None
+    if not (cred and cred.get("disabled") is True):
+        primary = {
+            "id": "primary",
+            "username": str((cred or {}).get("username") or settings.admin_username),
+            "name": "Primary Admin",
+            "email": "",
+            "role": "admin",
+            "is_active": True,
+            "is_primary": True,
+            "created_at": (cred or {}).get("created_at"),
+            "updated_at": (cred or {}).get("updated_at"),
+        }
+    return {"total": len(users), "items": users, "primary": primary}
 
 
 @users_router.post("", status_code=status.HTTP_201_CREATED)
@@ -507,7 +545,8 @@ def create_user(
     if not body.password:
         raise HTTPException(status_code=422, detail="Password is required for a new admin account.")
     username = body.username.strip()
-    if username.lower() == _primary_username(db).lower():
+    primary_name = _primary_username(db)
+    if primary_name and username.lower() == primary_name.lower():
         raise HTTPException(status_code=409, detail="That username is reserved for the primary admin account.")
     if _find_duplicate_username(db, username):
         raise HTTPException(status_code=409, detail="That username already exists.")
@@ -549,6 +588,11 @@ def update_user(
     current_admin: dict = Depends(get_current_admin),
     db: firestore.Client = Depends(get_db),
 ) -> dict:
+    if user_id == "primary":
+        raise HTTPException(
+            status_code=400,
+            detail="Use Security settings to change the primary admin password, or delete it once another admin exists.",
+        )
     ref = db.collection("app_users").document(user_id)
     existing_doc = ref.get()
     if not existing_doc.exists:
@@ -556,8 +600,18 @@ def update_user(
     existing = existing_doc.to_dict() or {}
     if str(current_admin.get("user_id") or "") == user_id and not body.is_active:
         raise HTTPException(status_code=400, detail="You cannot deactivate your own active admin account.")
+    next_role = body.role or "admin"
+    if (
+        _is_primary_disabled(db)
+        and existing.get("is_active", True)
+        and str(existing.get("role") or "admin").lower() == "admin"
+        and (not body.is_active or next_role != "admin")
+        and _active_secondary_admin_count(db, exclude_id=user_id) == 0
+    ):
+        raise HTTPException(status_code=400, detail="Cannot remove or demote the last active admin account.")
     username = body.username.strip()
-    if username.lower() == _primary_username(db).lower():
+    primary_name = _primary_username(db)
+    if primary_name and username.lower() == primary_name.lower():
         raise HTTPException(status_code=409, detail="That username is reserved for the primary admin account.")
     if _find_duplicate_username(db, username, exclude_id=user_id):
         raise HTTPException(status_code=409, detail="That username already exists.")
@@ -565,7 +619,6 @@ def update_user(
     if any(doc.id != user_id for doc in dup_email):
         raise HTTPException(status_code=409, detail="That email address is already in use.")
 
-    next_role = body.role or "admin"
     should_revoke = bool(
         body.password
         or not body.is_active
@@ -606,11 +659,53 @@ def delete_user(
 ) -> None:
     if str(current_admin.get("user_id") or "") == user_id:
         raise HTTPException(status_code=400, detail="You cannot delete your own signed-in admin account.")
+
+    if user_id == "primary":
+        existing_cred = _credential(db) or {}
+        if existing_cred.get("disabled") is True:
+            raise HTTPException(status_code=404, detail="Primary admin account has already been deleted.")
+        if _active_secondary_admin_count(db) == 0:
+            raise HTTPException(
+                status_code=400,
+                detail="Create at least one other active admin account before deleting the primary/demo admin.",
+            )
+        username = str(existing_cred.get("username") or settings.admin_username)
+        next_tv = int(existing_cred.get("token_version", 0) or 0) + 1
+        now = datetime.now(timezone.utc)
+        db.collection("admin_credentials").document(_ADMIN_CREDENTIAL_DOC).set({
+            "username": username,
+            "disabled": True,
+            "password_salt": "",
+            "password_hash": "",
+            "token_version": next_tv,
+            "disabled_at": now,
+            "disabled_by": str(current_admin.get("username") or "admin"),
+            "updated_at": now,
+        })
+        invalidate_session_cache("primary")
+        log_admin_action(
+            db,
+            actor=str(current_admin.get("username") or "admin"),
+            action="admin_user.delete",
+            target_type="admin_user",
+            target_id="primary",
+            target_title=username,
+        )
+        return None
+
     ref = db.collection("app_users").document(user_id)
     doc = ref.get()
     if not doc.exists:
         raise HTTPException(status_code=404, detail="Admin account not found.")
-    username = str((doc.to_dict() or {}).get("username") or user_id)
+    data = doc.to_dict() or {}
+    if (
+        _is_primary_disabled(db)
+        and data.get("is_active", True)
+        and str(data.get("role") or "admin").lower() == "admin"
+        and _active_secondary_admin_count(db, exclude_id=user_id) == 0
+    ):
+        raise HTTPException(status_code=400, detail="Cannot delete the last active admin account.")
+    username = str(data.get("username") or user_id)
     ref.delete()
     invalidate_session_cache(user_id)
     log_admin_action(
